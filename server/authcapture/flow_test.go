@@ -236,7 +236,7 @@ func TestAnApprovalRequestReachesTheBuyer(t *testing.T) {
 	f := &escrowFacilitator{refusal: map[string]any{
 		"success": false, "transaction": "", "network": testNetwork, "payer": "g1payer",
 		"errorReason": facilitatorauthcapture.ReasonApprovalRequired,
-		"extra":       map[string]any{"approvalTask": "1.order.3", "approvalUrl": "https://behalf.example/a/1/1.order.3"},
+		"extra":       map[string]any{"approvalTask": "1.order.3", "approvalUrl": "https://approver.example/a/1/1.order.3"},
 	}}
 	url := start(t, f, func(w http.ResponseWriter, _ *http.Request) {
 		f.record("resource")
@@ -251,7 +251,7 @@ func TestAnApprovalRequestReachesTheBuyer(t *testing.T) {
 	assert.False(t, receipt.Success)
 	assert.Equal(t, facilitatorauthcapture.ReasonApprovalRequired, receipt.ErrorReason)
 	assert.Equal(t, "1.order.3", receipt.Extra["approvalTask"])
-	assert.Equal(t, "https://behalf.example/a/1/1.order.3", receipt.Extra["approvalUrl"])
+	assert.Equal(t, "https://approver.example/a/1/1.order.3", receipt.Extra["approvalUrl"])
 }
 
 // Another refusal carries no approval link.
