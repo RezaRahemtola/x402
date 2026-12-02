@@ -1,5 +1,6 @@
 // Command gnofacilitator serves the x402 facilitator API (verify/settle/
-// supported) for a single gno chain. It holds no keys: it only relays
+// supported) for a single gno chain: the exact scheme, and auth-capture for
+// the escrow realms -escrow-realm admits. It holds no keys: it only relays
 // client-signed transactions. EXPERIMENTAL.
 package main
 
@@ -11,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -20,6 +22,7 @@ import (
 	rpcclient "github.com/gnolang/gno/tm2/pkg/bft/rpc/client"
 
 	"github.com/gnolang/x402/facilitator"
+	"github.com/gnolang/x402/facilitator/authcapture"
 	"github.com/gnolang/x402/facilitator/exact"
 )
 
@@ -114,6 +117,12 @@ func main() {
 	ratePerSecond := flag.Float64("rate-per-second", facilitator.DefaultRatePerSecond, "sustained per-peer requests/second on /verify and /settle (0 = default)")
 	rateBurst := flag.Int("rate-burst", facilitator.DefaultRateBurst, "largest per-peer request spike tolerated on /verify and /settle (0 = default)")
 	showVersion := flag.Bool("version", false, "print the build version and exit")
+	var escrowRealms []string
+	flag.Func("escrow-realm", "escrow realm path auth-capture payments may call (repeatable; none serves exact only)", func(path string) error {
+		escrowRealms = append(escrowRealms, path)
+		return nil
+	})
+	approvalURL := flag.String("approval-url", "", "origin (scheme://host[:port]) approval-required answers send approvers to, as <origin>/a/<grant>/<task> (needs -escrow-realm)")
 	flag.Parse()
 
 	// Answered before the required flags are enforced: asking a binary what it is
@@ -145,6 +154,11 @@ func main() {
 		os.Exit(1)
 	}
 	node := exact.NewGnoclientNode(&gnoclient.Client{RPCClient: rpc})
+	schemes, err := authCaptureOptions(node, escrowRealms, *chainID, *approvalURL)
+	if err != nil {
+		slog.Error("auth-capture cannot be served", "err", err)
+		os.Exit(2)
+	}
 
 	// -chain-id and -rpc are configured separately, and a disagreement is
 	// undetectable from a payment: every signature would be verified against the
@@ -162,8 +176,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	f := facilitator.New(node, *chainID,
-		facilitator.WithRateLimit(facilitator.RateLimit{PerSecond: *ratePerSecond, Burst: *rateBurst}))
+	f := facilitator.New(node, *chainID, append(schemes,
+		facilitator.WithRateLimit(facilitator.RateLimit{PerSecond: *ratePerSecond, Burst: *rateBurst}))...)
 
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
@@ -181,6 +195,34 @@ func main() {
 		os.Exit(1)
 	}
 	slog.Info("gnofacilitator stopped")
+}
+
+// authCaptureOptions serves auth-capture beside exact when escrow realms are
+// admitted, and nothing more when none is. A realm no MsgCall can name, or an
+// approval URL that is not an http(s) origin, would refuse every payment or
+// point every approver somewhere the /a/<grant>/<task> path does not resolve,
+// so it is refused before anything is served.
+func authCaptureOptions(node authcapture.Node, realms []string, chainID, approvalURL string) ([]facilitator.Option, error) {
+	if len(realms) == 0 {
+		if approvalURL != "" {
+			return nil, errors.New("-approval-url needs at least one -escrow-realm")
+		}
+		return nil, nil
+	}
+	for _, realm := range realms {
+		if err := authcapture.ValidEscrowRealm(realm); err != nil {
+			return nil, err
+		}
+	}
+	if approvalURL != "" {
+		u, err := url.Parse(approvalURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+			u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
+			return nil, fmt.Errorf("-approval-url %q is not an http(s) origin", approvalURL)
+		}
+	}
+	mechanism := authcapture.NewFacilitator(node, chainID, authcapture.Config{EscrowRealms: realms, ApprovalURL: approvalURL})
+	return []facilitator.Option{facilitator.WithScheme(mechanism)}, nil
 }
 
 // newServer returns the HTTP server for h. A request still unanswered after

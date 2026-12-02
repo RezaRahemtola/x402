@@ -107,8 +107,19 @@ func signerAccountOf(acc std.Account) SignerAccount {
 // reads that difference off the type, so wrapping it in prose here would collapse
 // the two back together.
 func (n *GnoclientNode) Simulate(tx *std.Tx) error {
-	_, err := n.cli.Simulate(tx)
+	_, err := n.SimulateCall(tx)
 	return err
+}
+
+// SimulateCall is Simulate for a transaction whose result matters: it also
+// returns the simulated delivery's data, which for a realm call holds what the
+// called function returned. The error is Simulate's, untouched.
+func (n *GnoclientNode) SimulateCall(tx *std.Tx) (result []byte, err error) {
+	res, err := n.cli.Simulate(tx)
+	if err != nil {
+		return nil, err
+	}
+	return res.Data, nil
 }
 
 // NodeChainID is the chain id the node reports for itself.
@@ -174,12 +185,20 @@ const deliveryPoll = 500 * time.Millisecond
 // fails, including for a transaction not found yet, is asked again; the last
 // failure is returned once ctx ends.
 func (n *GnoclientNode) AwaitDelivery(ctx context.Context, hash string) error {
+	_, err := n.AwaitResult(ctx, hash)
+	return err
+}
+
+// AwaitResult is AwaitDelivery for a transaction whose result matters: a
+// delivery that succeeded also returns its data, which for a realm call holds
+// what the called function returned. An aborted delivery returns none.
+func (n *GnoclientNode) AwaitResult(ctx context.Context, hash string) (result []byte, err error) {
 	if n.cli.RPCClient == nil {
-		return gnoclient.ErrMissingRPCClient
+		return nil, gnoclient.ErrMissingRPCClient
 	}
 	raw, err := hex.DecodeString(hash)
 	if err != nil {
-		return fmt.Errorf("transaction hash %q: %w", hash, err)
+		return nil, fmt.Errorf("transaction hash %q: %w", hash, err)
 	}
 	poll := time.NewTicker(deliveryPoll)
 	defer poll.Stop()
@@ -187,13 +206,13 @@ func (n *GnoclientNode) AwaitDelivery(ctx context.Context, hash string) error {
 		res, err := n.cli.RPCClient.Tx(ctx, raw)
 		if err == nil {
 			if res.TxResult.IsErr() {
-				return fmt.Errorf("deliver transaction failed: log:%s: %w", res.TxResult.Log, res.TxResult.Error)
+				return nil, fmt.Errorf("deliver transaction failed: log:%s: %w", res.TxResult.Log, res.TxResult.Error)
 			}
-			return nil
+			return res.TxResult.Data, nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("look up transaction %s: %w", hash, err)
+			return nil, fmt.Errorf("look up transaction %s: %w", hash, err)
 		case <-poll.C:
 		}
 	}

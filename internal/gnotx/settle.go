@@ -67,9 +67,9 @@ func ChainRefused(err error) bool {
 	return ok
 }
 
-// deliveryDeadline is when a settle stops waiting for its delivery: DeliveryWait
+// DeliveryDeadline is when a settle stops waiting for its delivery: DeliveryWait
 // after now, or DeliveryMargin before ctx's own deadline when that comes first.
-func deliveryDeadline(ctx context.Context, now time.Time) time.Time {
+func DeliveryDeadline(ctx context.Context, now time.Time) time.Time {
 	deadline := now.Add(DeliveryWait)
 	if requestDeadline, ok := ctx.Deadline(); ok && requestDeadline.Add(-DeliveryMargin).Before(deadline) {
 		deadline = requestDeadline.Add(-DeliveryMargin)
@@ -81,7 +81,7 @@ func deliveryDeadline(ctx context.Context, now time.Time) time.Time {
 // hash, and answers for it: settled, refused with refusedReason and the hash when
 // the block aborted it, or pending when no block was seen executing it in time.
 func Delivery(ctx context.Context, node Node, network x402.Network, hash, payer, refusedReason string) (*x402.SettleResponse, error) {
-	ctx, cancel := context.WithDeadline(ctx, deliveryDeadline(ctx, time.Now()))
+	ctx, cancel := context.WithDeadline(ctx, DeliveryDeadline(ctx, time.Now()))
 	defer cancel()
 
 	err := node.AwaitDelivery(ctx, hash)

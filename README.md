@@ -19,6 +19,7 @@ and the retry. This repository supplies the parts that know about gno:
 |---|---|---|
 | Seller mechanism | `server/exact/` | Lets a route list gno in `accepts[]`, so the middleware prices it, offers it and reads the payment |
 | Facilitator | `cmd/gnofacilitator/`, `facilitator/` | Verifies payments and broadcasts them. It holds no keys |
+| Escrow realm | `examples/escrow/` | An unaudited reference realm an `auth-capture` payment holds funds in, for tests and illustration, not production |
 | Client mechanism | `client/` (TypeScript), `client/exact/` (Go) | Teaches a stock x402 client to pay a gno chain |
 
 [`examples/weather/`](examples/weather) is a seller and a buyer that make one payment end to end.
@@ -174,7 +175,8 @@ make help                # Every target
 
 `make test-e2e` pays a priced endpoint through gno.land's txtar harness with the JS client and the
 Go client, and asserts the balances changed. It also settles one payment twice at once in three
-arrangements of facilitators and nodes, and replays a settled payment to assert it is refused.
+arrangements of facilitators and nodes, replays a settled payment to assert it is refused, and
+places `auth-capture` holds in the reference escrow realm through the facilitator.
 
 Built against [`github.com/x402-foundation/x402/go/v2`](https://github.com/x402-foundation/x402) for
 the protocol and [`gnolang/gno`](https://github.com/gnolang/gno) for the chain.
@@ -182,7 +184,10 @@ the protocol and [`gnolang/gno`](https://github.com/gnolang/gno) for the chain.
 ## Conformance
 
 Implemented: the `exact` scheme, the `authorization` flow, v2 headers, `gno:<chain-id>` as a
-CAIP-2 network, and prices in native units.
+CAIP-2 network, and prices in native units. The facilitator also relays `auth-capture` in the
+`escrow` flow, as the EVM binding's `operatorType: "custom"`: the payer signs a call to an
+allowlisted escrow realm's `Authorize`, and capture, void and reclaim run in that realm. Its seller
+and client mechanisms are not written yet.
 
 Not implemented: dollar-string pricing, gno in the middleware's browser paywall (the weather
 example serves its own page), payload `extensions`, and a CAIP-2 namespace registration. The

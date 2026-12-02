@@ -67,6 +67,8 @@ The binary reads flags only, no environment variables:
 | `-listen` | no | `:8402` | listen address, all interfaces |
 | `-rate-per-second` | no | `10` | sustained per-peer rate on `/verify` and `/settle` |
 | `-rate-burst` | no | `20` | largest tolerated per-peer spike |
+| `-escrow-realm` | no | none | realm path an `auth-capture` payment may call; repeat it to admit several. Without one, only `exact` is served |
+| `-approval-url` | no | none | http(s) origin (`scheme://host[:port]`, no path, query or fragment) an `invalid_auth_capture_gno_approval_required` answer sends the approver to, as `<origin>/a/<grant>/<task>`; needs `-escrow-realm` |
 | `-version` | no | none | print version and exit |
 
 `-rpc` and `-chain-id` **must describe the same chain.** They are configured separately and a
@@ -104,6 +106,9 @@ Callers are **resource servers, server-to-server**, not browsers. No CORS header
 ```json
 {"kinds":[{"x402Version":2,"scheme":"exact","network":"gno:onyx-1"}],"extensions":[],"signers":{"gno:*":[]}}
 ```
+
+With `-escrow-realm`, a second kind lists the admitted realms:
+`{"x402Version":2,"scheme":"auth-capture","network":"gno:onyx-1","extra":{"operators":[{"address":"gno.land/r/…","operatorType":"custom"}]}}`.
 
 ## Health probes
 
@@ -153,8 +158,9 @@ The process queries the node for its chain id, retrying for up to 10 s:
 | match | start |
 
 So a chain/RPC mismatch is caught at boot whenever the node is reachable. A missing `-rpc` or
-`-chain-id`, a `-chain-id` outside CAIP-2's reference grammar, or a negative rate flag exits 2
-before listening.
+`-chain-id`, a `-chain-id` outside CAIP-2's reference grammar, a negative rate flag, an
+`-escrow-realm` that is not a realm path, or an `-approval-url` that is not an http(s) origin or comes
+without `-escrow-realm` exits 2 before listening.
 An `-rpc` the RPC client rejects exits 1. A malformed one it accepts fails the chain-id query like
 an unreachable node, so the process warns and starts.
 

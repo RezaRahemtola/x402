@@ -2,10 +2,12 @@
 // /supported — for one gno chain (spec: x402 v2).
 //
 // Payments are decided by upstream's facilitator engine with gno's exact
-// mechanism (package exact) registered on it. This package is the HTTP transport
-// around them: it throttles the endpoints that reach the chain, caps and parses
-// request bodies, reports a refusal in the specification's §9 vocabulary, and
-// answers 503 with no verdict when the chain could not be read.
+// mechanism (package exact) registered on it, beside any other mechanism
+// WithScheme adds, such as auth-capture (package authcapture). This package is
+// the HTTP transport around them: it throttles the endpoints that reach the
+// chain, caps and parses request bodies, reports a refusal in the
+// specification's §9 vocabulary, and answers 503 with no verdict when the
+// chain could not be read.
 package facilitator
 
 import (
@@ -19,6 +21,7 @@ import (
 
 	x402 "github.com/x402-foundation/x402/go/v2"
 
+	"github.com/gnolang/x402/facilitator/authcapture"
 	"github.com/gnolang/x402/facilitator/exact"
 )
 
@@ -34,6 +37,7 @@ type Server struct {
 	engine  engine
 	network string
 	limiter *rateLimiter
+	schemes []x402.SchemeNetworkFacilitator
 }
 
 // Option adjusts a Server at construction.
@@ -43,6 +47,12 @@ type Option func(*Server)
 // /settle. Zero fields keep their defaults.
 func WithRateLimit(rl RateLimit) Option {
 	return func(s *Server) { s.limiter = newRateLimiter(rl) }
+}
+
+// WithScheme serves mechanism beside exact, for the same network. Its scheme
+// must differ from every other registered: the engine routes by scheme name.
+func WithScheme(mechanism x402.SchemeNetworkFacilitator) Option {
+	return func(s *Server) { s.schemes = append(s.schemes, mechanism) }
 }
 
 // New serves the chain whose id is chainID — the CAIP-2 reference of network
@@ -55,14 +65,18 @@ func WithRateLimit(rl RateLimit) Option {
 func New(node exact.Node, chainID string, opts ...Option) *Server {
 	network := "gno:" + chainID
 	s := &Server{
-		engine: x402.Newx402Facilitator().Register(
-			[]x402.Network{x402.Network(network)}, exact.NewFacilitator(node, chainID)),
 		network: network,
 		limiter: newRateLimiter(RateLimit{}),
+		schemes: []x402.SchemeNetworkFacilitator{exact.NewFacilitator(node, chainID)},
 	}
 	for _, opt := range opts {
 		opt(s)
 	}
+	engine := x402.Newx402Facilitator()
+	for _, mechanism := range s.schemes {
+		engine.Register([]x402.Network{x402.Network(network)}, mechanism)
+	}
+	s.engine = engine
 	return s
 }
 
@@ -129,14 +143,33 @@ func (s *Server) answerVerifyError(w http.ResponseWriter, req request, err error
 		rejectNoVerdict(w, "x402 verify", "", err)
 		return
 	}
-	refuseVerify(w, refusal.Payer, s.specReason(refusal.InvalidReason, req.requirementsScheme), refusal.InvalidMessage)
+	refuseVerifyWith(w, refusal.Payer, s.specReason(refusal.InvalidReason, req.requirementsScheme), refusal.InvalidMessage, responseExtra(err))
 }
 
 // refuseVerify answers a payment that will not settle. payer is set only once
 // the payment's signature verified.
 func refuseVerify(w http.ResponseWriter, payer, reason, cause string) {
+	refuseVerifyWith(w, payer, reason, cause, nil)
+}
+
+func refuseVerifyWith(w http.ResponseWriter, payer, reason, cause string, extra map[string]any) {
 	slog.Info("x402 verify: payment invalid", rejectionFields(payer, reason, cause)...)
-	writeJSON(w, x402.VerifyResponse{IsValid: false, InvalidReason: reason, Payer: payer})
+	writeJSON(w, x402.VerifyResponse{IsValid: false, InvalidReason: reason, Payer: payer, Extra: extra})
+}
+
+// extraCarrier is a mechanism's refusal that adds fields to the response
+// carrying it, such as where an approval is requested.
+type extraCarrier interface {
+	error
+	ResponseExtra() map[string]any
+}
+
+// responseExtra is what err adds to the response carrying it, or nil.
+func responseExtra(err error) map[string]any {
+	if carrier, ok := errors.AsType[extraCarrier](err); ok {
+		return carrier.ResponseExtra()
+	}
+	return nil
 }
 
 func (s *Server) handleSettle(w http.ResponseWriter, r *http.Request) {
@@ -169,7 +202,7 @@ func (s *Server) answerSettleError(w http.ResponseWriter, req request, err error
 	}
 	reason := s.specReason(refusal.ErrorReason, req.requirementsScheme)
 	switch reason {
-	case exact.ReasonBroadcastFailed:
+	case exact.ReasonBroadcastFailed, authcapture.ReasonBroadcastFailed:
 		// A delivery the chain committed and then aborted charged the payer its
 		// fee, so its hash is reported and logged: it is the record the charge is
 		// reconciled against.
@@ -184,12 +217,17 @@ func (s *Server) answerSettleError(w http.ResponseWriter, req request, err error
 		// it, is what this caller can still look the payment up with.
 		slog.Info("x402 settle: duplicate settlement", "tx", refusal.Transaction)
 	default:
-		s.refuseSettle(w, refusal.Payer, reason, refusal.ErrorMessage)
-		return
+		fields := rejectionFields(refusal.Payer, reason, refusal.ErrorMessage)
+		// A refusal carrying a hash was answered by a block that executed the
+		// payment, whose fee the payer paid: the hash is the record of it.
+		if refusal.Transaction != "" {
+			fields = append(fields, "tx", refusal.Transaction)
+		}
+		slog.Info("x402 settle: payment invalid", fields...)
 	}
 	writeJSON(w, x402.SettleResponse{
 		Success: false, Transaction: refusal.Transaction, Network: x402.Network(s.network),
-		Payer: refusal.Payer, ErrorReason: reason,
+		Payer: refusal.Payer, ErrorReason: reason, Extra: responseExtra(err),
 	})
 }
 

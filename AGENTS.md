@@ -27,15 +27,17 @@ names a language.
 
 | Path | What |
 |---|---|
-| `facilitator/` | the `/verify` `/settle` `/supported` HTTP service: upstream's facilitator engine with the gno mechanism registered, plus the rate limit, body caps, §9 reason names and the 503 that carries no verdict |
+| `facilitator/` | the `/verify` `/settle` `/supported` HTTP service: upstream's facilitator engine with the gno mechanisms registered, plus the rate limit, body caps, §9 reason names and the 503 that carries no verdict |
+| `facilitator/authcapture/` | the gno `auth-capture` mechanism, operatorType `custom`: verifies a signed `MsgCall` to an allowlisted escrow realm's `Authorize`, settles it, and reads the hold or the refusal from the call's result. Capture, void and reclaim run in the realm, never through it |
 | `facilitator/exact/` | the gno mechanism: upstream's `SchemeNetworkFacilitator`, verification, settlement and the reason vocabulary. `exacttest/` holds the fixtures both packages' tests share |
 | `internal/gnotx/` | the chain-facing core every gno facilitator mechanism shares: the signer's account and signature checks, the gnoclient node, the settle-once record, the delivery wait and the chain-refusal test. `facilitator/exact` re-exports what its API names |
 | `server/exact/` | upstream's `SchemeNetworkServer` implemented for gno (package `exact`) |
 | `client/src/` | upstream's `SchemeNetworkClient`, TypeScript; emits to `client/dist/` |
 | `client/exact/` | upstream's `SchemeNetworkClient`, Go. It signs the payment the TypeScript client signs: the same transaction under the same signature bytes, held to it by payments that client signed, committed in `testdata/` (`go generate ./client/exact` signs them again, with npm). The bytes sent are identical too. `keybase/` signs with a key gnokey keeps, in a package of its own so `client/exact` links no keybase or Ledger code |
 | `cmd/gnofacilitator/` | the binary |
+| `examples/escrow/` | the unaudited reference escrow realm, for tests and illustration auth-capture settles into (`gno.land/r/x402/escrow` in the e2e): budgets, `Authorize`, `Capture`, `Void`, `Reclaim`. `gno test .` in that directory runs its own tests |
 | `examples/weather/` | the demo: a priced endpoint (`main.go`), the page a browser gets and pays through with Adena (`paywall.html`, `paywall.js`, tested by `make js-test`), the buyer that pays it from a script (`buy.mjs`, also the root package's `x402-gno` command) and its Go twin (`x402-gno/`, the same arguments, environment and output), and a Makefile that runs the seller, `buy.mjs` and a facilitator |
-| `e2e/` | real payments through real nodes — its own Go module. `buyer.mjs` beside it is the buyer the contract scenarios drive; the happy path, the session payment, the pending settlement, the refused one, the duplicate one and the unfunded payer drive `examples/weather/buy.mjs`, and `weatherbuyer_test.go` runs them again with `examples/weather/x402-gno`, which needs no npm. `goclient_test.go` drives upstream's Go client with `client/exact` registered through the scenarios in `testdata/goclient/`, which need no npm. `settle_test.go` settles one payment twice at once through two facilitators on one node, two on two nodes and one over two nodes, and replays a settled one |
+| `e2e/` | real payments through real nodes — its own Go module. `buyer.mjs` beside it is the buyer the contract scenarios drive; the happy path, the session payment, the pending settlement, the refused one, the duplicate one and the unfunded payer drive `examples/weather/buy.mjs`, and `weatherbuyer_test.go` runs them again with `examples/weather/x402-gno`, which needs no npm. `goclient_test.go` drives upstream's Go client with `client/exact` registered through the scenarios in `testdata/goclient/`, which need no npm. `settle_test.go` settles one payment twice at once through two facilitators on one node, two on two nodes and one over two nodes, and replays a settled one. `authcapture_test.go` settles auth-capture authorizations it signs itself into `examples/escrow`, through the scenarios in `testdata/authcapture/` |
 | `docs/releasing.md` | the three independent release lines: facilitator, client, weather image |
 | `docs/deploying.md` | running the facilitator image: flags, endpoints, limits, failure modes |
 
@@ -91,7 +93,7 @@ accident and needs no build tag to stay out of the way.
 
 | When you… | Update |
 |---|---|
-| Add or rename a reason code | `facilitator/exact/verify.go` · `TestReasonVocabulary` |
+| Add or rename a reason code | `facilitator/exact/verify.go` or `facilitator/authcapture/verify.go` · that package's `TestReasonVocabulary` |
 | Change the payload | `facilitator/exact` (`transactionOf`, `VerifyStatic`) · the client's payload builder in `client/src/exact/client.ts` — both halves sign the same bytes · the Go client's in `client/exact/scheme.go`, and its fixtures with `go generate ./client/exact`, since it is held to the TypeScript client's signatures · the weather page's `payWithAdena` in `examples/weather/paywall.js`, which builds the same envelope around what Adena signs |
 | Rename `.github/workflows/release.yml` | the npm **trusted publisher** on npmjs.com, which matches the filename exactly. Publishing breaks until it does |
 | Rename the client job's `npm` environment | the npm **trusted publisher** on npmjs.com, which matches the environment exactly · a GitHub environment of the new name with the `main` branch rule, as `docs/releasing.md` (Credentials) describes. Publishing breaks until both match |

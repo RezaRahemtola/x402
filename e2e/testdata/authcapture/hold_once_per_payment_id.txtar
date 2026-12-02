@@ -1,0 +1,45 @@
+# An auth-capture authorization settled through the facilitator places a hold
+# in the escrow realm, and a fresh authorization for the same payment id
+# places none: the realm holds each payment id once, chain-wide, and the
+# facilitator names its refusal.
+#
+# The escrow is examples/escrow, the reference realm. test1 deposits into a
+# budget there, then authorizes holds for the seller out of it.
+loadpkg gno.land/r/x402/escrow $WORK/escrow
+
+adduser seller
+
+gnoland start
+
+# test1 opens budget 1 with 1 GNOT.
+gnokey maketx call -pkgpath gno.land/r/x402/escrow -func Open -send 1000000ugnot -gas-fee 1000000ugnot -gas-wanted 10000000 -broadcast -chainid=tendermint_test test1
+stdout '\(1 uint64\)'
+
+x402facilitator gno.land/r/x402/escrow
+
+# The hold is placed, and the settle names it.
+x402authorize gno.land/r/x402/escrow 1 $seller_user_addr 250000 order-1
+stdout '"success":true'
+stdout '"transaction":"[0-9a-f]+"'
+stdout '"payer":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5"'
+stdout '"holdId":"1/order-1"'
+
+# The realm holds it for the seller, out of the budget.
+gnokey query vm/qeval --data "gno.land/r/x402/escrow.HoldState(\"1/order-1\")"
+stdout 'held 250000 '$seller_user_addr
+gnokey query vm/qeval --data "gno.land/r/x402/escrow.Free(1)"
+stdout '\(750000 int64\)'
+
+# A fresh transaction for the same payment id is refused before it is
+# broadcast: nothing names a transaction, and the budget is untouched.
+x402authorize gno.land/r/x402/escrow 1 $seller_user_addr 250000 order-1
+stdout '"success":false'
+stdout '"errorReason":"invalid_auth_capture_gno_payment_already_collected"'
+stdout '"transaction":""'
+gnokey query vm/qeval --data "gno.land/r/x402/escrow.Free(1)"
+stdout '\(750000 int64\)'
+
+# Another payment id holds again.
+x402authorize gno.land/r/x402/escrow 1 $seller_user_addr 250000 order-2
+stdout '"success":true'
+stdout '"holdId":"1/order-2"'
