@@ -18,6 +18,7 @@ and the retry. This repository supplies the parts that know about gno:
 | Part | Path | What it does |
 |---|---|---|
 | Seller mechanism | `server/exact/` | Lets a route list gno in `accepts[]`, so the middleware prices it, offers it and reads the payment |
+| Escrow seller mechanism | `server/authcapture/` | Lets a route take `auth-capture`: the price is held in an escrow realm before the resource runs, and the seller captures or voids the hold |
 | Facilitator | `cmd/gnofacilitator/`, `facilitator/` | Verifies payments and broadcasts them. It holds no keys |
 | Escrow realm | `examples/escrow/` | An unaudited reference realm an `auth-capture` payment holds funds in, for tests and illustration, not production |
 | Client mechanism | `client/` (TypeScript), `client/exact/` (Go) | Teaches a stock x402 client to pay a gno chain |
@@ -187,7 +188,7 @@ Implemented: the `exact` scheme, the `authorization` flow, v2 headers, `gno:<cha
 CAIP-2 network, and prices in native units. The facilitator also relays `auth-capture` in the
 `escrow` flow, as the EVM binding's `operatorType: "custom"`: the payer signs a call to an
 allowlisted escrow realm's `Authorize`, and capture, void and reclaim run in that realm. Its seller
-and client mechanisms are not written yet.
+mechanism is `server/authcapture`; its client mechanism is not written yet.
 
 Not implemented: dollar-string pricing, gno in the middleware's browser paywall (the weather
 example serves its own page), payload `extensions`, and a CAIP-2 namespace registration. The

@@ -32,6 +32,7 @@ names a language.
 | `facilitator/exact/` | the gno mechanism: upstream's `SchemeNetworkFacilitator`, verification, settlement and the reason vocabulary. `exacttest/` holds the fixtures both packages' tests share |
 | `internal/gnotx/` | the chain-facing core every gno facilitator mechanism shares: the signer's account and signature checks, the gnoclient node, the settle-once record, the delivery wait and the chain-refusal test. `facilitator/exact` re-exports what its API names |
 | `server/exact/` | upstream's `SchemeNetworkServer` implemented for gno (package `exact`) |
+| `server/authcapture/` | the seller half of `auth-capture`: offers a hold in one escrow realm under a payment id it signs with a secret, so a paid request is settled under the terms its payer signed; places the hold before the resource runs and answers the after-handler settle with it. `Wrap` keeps each request's hold and puts an approval link into the 402, `RelayApprovals` reads it off the facilitator's refusal, and `Payee` captures or voids a hold as an address payee |
 | `client/src/` | upstream's `SchemeNetworkClient`, TypeScript; emits to `client/dist/` |
 | `client/exact/` | upstream's `SchemeNetworkClient`, Go. It signs the payment the TypeScript client signs: the same transaction under the same signature bytes, held to it by payments that client signed, committed in `testdata/` (`go generate ./client/exact` signs them again, with npm). The bytes sent are identical too. `keybase/` signs with a key gnokey keeps, in a package of its own so `client/exact` links no keybase or Ledger code |
 | `cmd/gnofacilitator/` | the binary |
@@ -93,7 +94,7 @@ accident and needs no build tag to stay out of the way.
 
 | When you… | Update |
 |---|---|
-| Add or rename a reason code | `facilitator/exact/verify.go` or `facilitator/authcapture/verify.go` · that package's `TestReasonVocabulary` |
+| Add or rename a reason code | `facilitator/exact/verify.go`, `facilitator/authcapture/verify.go` or `server/authcapture/scheme.go` · that package's `TestReasonVocabulary` |
 | Change the payload | `facilitator/exact` (`transactionOf`, `VerifyStatic`) · the client's payload builder in `client/src/exact/client.ts` — both halves sign the same bytes · the Go client's in `client/exact/scheme.go`, and its fixtures with `go generate ./client/exact`, since it is held to the TypeScript client's signatures · the weather page's `payWithAdena` in `examples/weather/paywall.js`, which builds the same envelope around what Adena signs |
 | Rename `.github/workflows/release.yml` | the npm **trusted publisher** on npmjs.com, which matches the filename exactly. Publishing breaks until it does |
 | Rename the client job's `npm` environment | the npm **trusted publisher** on npmjs.com, which matches the environment exactly · a GitHub environment of the new name with the `main` branch rule, as `docs/releasing.md` (Credentials) describes. Publishing breaks until both match |
