@@ -14,16 +14,15 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"time"
 
-	abci "github.com/gnolang/gno/tm2/pkg/bft/abci/types"
 	bfttypes "github.com/gnolang/gno/tm2/pkg/bft/types"
 	"github.com/gnolang/gno/tm2/pkg/std"
 	x402 "github.com/x402-foundation/x402/go/v2"
 	"github.com/x402-foundation/x402/go/v2/types"
 
+	"github.com/gnolang/x402/internal/gnotx"
 	"github.com/gnolang/x402/internal/scheme"
 )
 
@@ -43,57 +42,19 @@ const MaxMemoBytes = scheme.MaxMemoBytes
 // signature and sequence checks, full-tx simulation for verify, broadcast and the
 // delivery that follows for settle. Implemented by the gnoclient adapter
 // NewGnoclientNode and by fakes in tests.
-//
-// Each method reports a refusal the chain decided and a failure to reach the
-// chain at all through one error, so an implementation has to preserve what it
-// was handed: chainRefused tells the two apart by the chain's own abci.Error, and
-// only that is a verdict on the payment.
-type Node interface {
-	AccountReader
-	Simulate(tx *std.Tx) error
-
-	// Broadcast submits tx, the signed transaction's bytes exactly as the payer
-	// encoded them, and returns once the node's CheckTx has answered. A nil error
-	// means the node admitted it to its mempool under hash.
-	Broadcast(tx []byte) (hash string, err error)
-
-	// AwaitDelivery waits until a block holds the transaction hash names, or ctx
-	// ends. It returns nil for a delivery that succeeded and the chain's
-	// abci.Error for one it aborted; any other error means no block was seen
-	// holding it.
-	AwaitDelivery(ctx context.Context, hash string) error
-}
-
-// deliveryWait bounds how long a settle waits for a block to execute the payment
-// it broadcast, as long as a node's own broadcast_tx_commit waits by default. A
-// payment no block executed by then is answered settlement_pending.
-const deliveryWait = 10 * time.Second
-
-// deliveryMargin is how long before the request's own deadline that wait ends,
-// so its answer is written before the server's timeout answers in its place.
-const deliveryMargin = time.Second
+type Node = gnotx.Node
 
 // NoVerdictError reports a payment the facilitator could not decide: the chain it
 // checks against could not be read, the request ended before a broadcast, or the
 // node never answered the broadcast. It carries no reason code, because nothing
 // was established about the payment.
-type NoVerdictError struct {
-	// Payer is the address the payment's transaction claims to pay from, whether
-	// or not its signature verified, or empty when the transaction did not decode.
-	// It is for the operator's log; no answer carries it.
-	Payer string
-	Err   error
-}
-
-func (e *NoVerdictError) Error() string { return "no verdict on the payment: " + e.Err.Error() }
-
-func (e *NoVerdictError) Unwrap() error { return e.Err }
+type NoVerdictError = gnotx.NoVerdictError
 
 // Facilitator verifies and settles gno "exact" payments for one chain.
 type Facilitator struct {
 	node        Node
 	chainID     string
-	settlements *settlements
+	settlements *gnotx.Settlements
 }
 
 var _ x402.SchemeNetworkFacilitator = (*Facilitator)(nil)
@@ -102,7 +63,7 @@ var _ x402.SchemeNetworkFacilitator = (*Facilitator)(nil)
 // reference half of the network "gno:<chainID>". The chain id is expected to
 // satisfy ValidChainID.
 func NewFacilitator(node Node, chainID string) *Facilitator {
-	return &Facilitator{node: node, chainID: chainID, settlements: newSettlements()}
+	return &Facilitator{node: node, chainID: chainID, settlements: gnotx.NewSettlements()}
 }
 
 // Scheme names the x402 payment scheme this implements.
@@ -128,7 +89,7 @@ func (f *Facilitator) Verify(ctx context.Context, payload types.PaymentPayload, 
 	check := f.check(ctx, payload, requirements)
 	switch check.verdict {
 	case noVerdict:
-		return nil, &NoVerdictError{Payer: check.payer, Err: check.cause}
+		return nil, &gnotx.NoVerdictError{Payer: check.payer, Err: check.cause}
 	case paymentRefused:
 		return nil, x402.NewVerifyError(check.reason, check.payer, causeText(check.cause))
 	}
@@ -140,14 +101,14 @@ func (f *Facilitator) Verify(ctx context.Context, payload types.PaymentPayload, 
 // *NoVerdictError returned before the broadcast moved nothing; one from a
 // broadcast the node never answered may still commit.
 //
-// A payment the node admitted and no block executed within deliveryWait is
+// A payment the node admitted and no block executed within gnotx.DeliveryWait is
 // answered x402.ErrSettlementPending with its hash, since it may still commit.
 // The next settle of it under the same terms asks the chain about that hash
 // rather than checking the chain and broadcasting it again. A delivery the chain
 // aborted charged the payer its fee, so its refusal carries the hash too.
 //
 // A payment is settled once per process. Once the rules decidable offline accept
-// it, a copy presented while it settles, or within settlementTTL after a block
+// it, a copy presented while it settles, or within gnotx.SettlementTTL after a block
 // executed it, is refused as ReasonDuplicateSettlement, carrying the hash a node
 // admitted it under when one did.
 func (f *Facilitator) Settle(ctx context.Context, payload types.PaymentPayload, requirements types.PaymentRequirements, _ *x402.FacilitatorContext) (*x402.SettleResponse, error) {
@@ -156,26 +117,26 @@ func (f *Facilitator) Settle(ctx context.Context, payload types.PaymentPayload, 
 		return nil, f.settleRefusal(offline)
 	}
 	key := hex.EncodeToString(bfttypes.Tx(offline.raw).Hash())
-	prior, ok := f.settlements.claim(key, time.Now())
+	prior, ok := f.settlements.Claim(key, time.Now())
 	if !ok {
-		return nil, x402.NewSettleError(ReasonDuplicateSettlement, "", x402.Network(f.network()), prior.hash,
+		return nil, x402.NewSettleError(ReasonDuplicateSettlement, "", x402.Network(f.network()), prior.Hash,
 			"this facilitator is settling or has settled this payment")
 	}
 	recorded := false
 	defer func() {
 		if !recorded {
-			f.settlements.release(key)
+			f.settlements.Release(key)
 		}
 	}()
 
 	var res *x402.SettleResponse
 	var err error
-	if prior.state == pending {
-		res, err = f.delivery(ctx, prior.hash, prior.payer)
+	if prior.State == gnotx.Pending {
+		res, err = f.delivery(ctx, prior.Hash, prior.Payer)
 	} else {
 		res, err = f.settle(ctx, offline)
 	}
-	f.record(key, res, err, time.Now())
+	f.settlements.Record(key, res, err, time.Now())
 	recorded = true
 	return res, err
 }
@@ -183,28 +144,9 @@ func (f *Facilitator) Settle(ctx context.Context, payload types.PaymentPayload, 
 // settleRefusal answers a settle for a payment a check did not accept.
 func (f *Facilitator) settleRefusal(check paymentCheck) error {
 	if check.verdict == noVerdict {
-		return &NoVerdictError{Payer: check.payer, Err: check.cause}
+		return &gnotx.NoVerdictError{Payer: check.payer, Err: check.cause}
 	}
 	return x402.NewSettleError(check.reason, check.payer, x402.Network(f.network()), "", causeText(check.cause))
-}
-
-// record keeps what a settle of the claimed payment established: a block
-// executed it, or the node admitted it and no block was seen executing it. A
-// settle that broadcast nothing releases the claim.
-func (f *Facilitator) record(key string, res *x402.SettleResponse, err error, now time.Time) {
-	if err == nil {
-		f.settlements.markSettled(key, res.Transaction, now)
-		return
-	}
-	refusal, ok := errors.AsType[*x402.SettleError](err)
-	switch {
-	case !ok || refusal.Transaction == "":
-		f.settlements.release(key)
-	case refusal.ErrorReason == x402.ErrSettlementPending:
-		f.settlements.markPending(key, refusal.Payer, refusal.Transaction, now)
-	default:
-		f.settlements.markSettled(key, refusal.Transaction, now)
-	}
 }
 
 // settle checks against the chain a payment checkOffline accepted, broadcasts it,
@@ -218,47 +160,25 @@ func (f *Facilitator) settle(ctx context.Context, offline paymentCheck) (*x402.S
 	// its caller: broadcasting now would move funds behind a response with no
 	// verdict.
 	if err := ctx.Err(); err != nil {
-		return nil, &NoVerdictError{Payer: check.payer, Err: err}
+		return nil, &gnotx.NoVerdictError{Payer: check.payer, Err: err}
 	}
 	hash, err := f.node.Broadcast(check.raw)
 	if err != nil {
 		// Only the chain's own abci.Error is a refusal. A broadcast the node never
 		// answered may or may not have reached its mempool: neither refused nor
 		// pending.
-		if !chainRefused(err) {
-			return nil, &NoVerdictError{Payer: check.payer, Err: err}
+		if !gnotx.ChainRefused(err) {
+			return nil, &gnotx.NoVerdictError{Payer: check.payer, Err: err}
 		}
 		return nil, x402.NewSettleError(ReasonBroadcastFailed, check.payer, x402.Network(f.network()), "", err.Error())
 	}
 	return f.delivery(ctx, hash, check.payer)
 }
 
-// delivery waits for a block to execute the payment the node admitted under
-// hash, and answers for it: settled, refused with the hash when the block
-// aborted it, or pending when no block was seen executing it in time.
+// delivery answers for the payment the node admitted under hash once a block
+// has executed it, or has not within the wait.
 func (f *Facilitator) delivery(ctx context.Context, hash, payer string) (*x402.SettleResponse, error) {
-	ctx, cancel := context.WithDeadline(ctx, deliveryDeadline(ctx, time.Now()))
-	defer cancel()
-
-	network := x402.Network(f.network())
-	err := f.node.AwaitDelivery(ctx, hash)
-	switch {
-	case err == nil:
-		return &x402.SettleResponse{Success: true, Transaction: hash, Network: network, Payer: payer}, nil
-	case chainRefused(err):
-		return nil, x402.NewSettleError(ReasonBroadcastFailed, payer, network, hash, err.Error())
-	}
-	return nil, x402.NewSettleError(x402.ErrSettlementPending, payer, network, hash, err.Error())
-}
-
-// deliveryDeadline is when a settle stops waiting for its delivery: deliveryWait
-// after now, or deliveryMargin before ctx's own deadline when that comes first.
-func deliveryDeadline(ctx context.Context, now time.Time) time.Time {
-	deadline := now.Add(deliveryWait)
-	if requestDeadline, ok := ctx.Deadline(); ok && requestDeadline.Add(-deliveryMargin).Before(deadline) {
-		deadline = requestDeadline.Add(-deliveryMargin)
-	}
-	return deadline
+	return gnotx.Delivery(ctx, f.node, x402.Network(f.network()), hash, payer, ReasonBroadcastFailed)
 }
 
 func causeText(err error) string {
@@ -275,21 +195,12 @@ func causeText(err error) string {
 func ValidChainID(chainID string) error { return scheme.ValidChainID(chainID) }
 
 // paymentVerdict is what a check concluded about a payment.
-type paymentVerdict int
+type paymentVerdict = gnotx.PaymentVerdict
 
 const (
-	// paymentAccepted reports a payment nothing the check read refuses.
-	paymentAccepted paymentVerdict = iota
-
-	// paymentRefused reports a payment that will not settle, with a reason
-	// naming why.
-	paymentRefused
-
-	// noVerdict reports that the check could not run, because the chain it
-	// decides against could not be read. It is not a refusal: the payment is
-	// neither valid nor invalid here, and saying either would state something
-	// the checker does not know.
-	noVerdict
+	paymentAccepted = gnotx.PaymentAccepted
+	paymentRefused  = gnotx.PaymentRefused
+	noVerdict       = gnotx.NoVerdict
 )
 
 // paymentCheck is what a facilitator concluded about one payment: the verdict,
@@ -388,7 +299,7 @@ func (f *Facilitator) checkOnChain(ctx context.Context, offline paymentCheck) pa
 	if err := f.node.Simulate(tx); err != nil {
 		// A simulation that never reached the node refuses nothing, so it is not
 		// answered as a refused payment either.
-		if !chainRefused(err) {
+		if !gnotx.ChainRefused(err) {
 			return paymentCheck{verdict: noVerdict, payer: payer, cause: err}
 		}
 		return refusePayment(payer, ReasonSimulationFailed, err)
@@ -458,41 +369,26 @@ func memo(extra map[string]any) (string, error) {
 // cover more than one condition, so the cause is returned alongside: it is what
 // an operator has to tell them apart. A refused signature carries none — the
 // reason is the whole diagnosis.
-func verifyAccountChecks(ctx context.Context, tx *std.Tx, reader AccountReader, chainID string) (verdict paymentVerdict, reason string, cause error) {
-	signer, err := txSigner(tx)
+func verifyAccountChecks(ctx context.Context, tx *std.Tx, reader gnotx.AccountReader, chainID string) (verdict paymentVerdict, reason string, cause error) {
+	signer, err := gnotx.TxSigner(tx)
 	if err != nil {
 		return paymentRefused, ReasonSignatureCount, err
 	}
 	acc, err := reader.SignerAccount(ctx, tx)
 	if err != nil {
-		if !chainRefused(err) {
+		if !gnotx.ChainRefused(err) {
 			return noVerdict, "", err
 		}
 		return paymentRefused, ReasonSimulationFailed, err
 	}
-	switch verifySignature(tx, acc, signer, chainID) {
-	case signatureFresh:
+	switch gnotx.VerifySignature(tx, acc, signer, chainID) {
+	case gnotx.SignatureFresh:
 		return paymentAccepted, "", nil
-	case signatureConsumed:
+	case gnotx.SignatureConsumed:
 		return paymentRefused, ReasonSequenceMismatch, nil
 	default:
 		return paymentRefused, ReasonSignatureInvalid, nil
 	}
-}
-
-// chainRefused reports whether a chain access error is the chain's own answer
-// about the transaction rather than a failure to reach it.
-//
-// gno answers every refusal it decides — a signer with no account, a balance too
-// low, an expired session, a delivery the VM aborted — with an abci.Error, the
-// type the node puts in the response it returns. A dial failure, a timeout, an
-// RPC-level error and an encoding change carry none, and none of them says
-// anything about the payment. The test is by type on purpose: tm2's JSON-RPC
-// layer flattens its own failures into one code whose prose is the only
-// difference, and no answer here may rest on an upstream error string.
-func chainRefused(err error) bool {
-	_, ok := errors.AsType[abci.Error](err)
-	return ok
 }
 
 // acceptsSameOffer reports whether the payload's accepted object names the same

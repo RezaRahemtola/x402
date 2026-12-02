@@ -1,19 +1,23 @@
 package exact
 
-import "time"
+import (
+	"time"
+
+	"github.com/gnolang/x402/internal/gnotx"
+)
 
 // The internals the external tests in exact_test check directly.
 var (
-	VerifySignature     = verifySignature
+	VerifySignature     = gnotx.VerifySignature
 	VerifyAccountChecks = verifyAccountChecks
 	Memo                = memo
-	ChainRefused        = chainRefused
+	ChainRefused        = gnotx.ChainRefused
 )
 
 const (
-	SignatureFresh        = signatureFresh
-	SignatureConsumed     = signatureConsumed
-	SignatureUnverifiable = signatureUnverifiable
+	SignatureFresh        = gnotx.SignatureFresh
+	SignatureConsumed     = gnotx.SignatureConsumed
+	SignatureUnverifiable = gnotx.SignatureUnverifiable
 
 	PaymentAccepted = paymentAccepted
 	PaymentRefused  = paymentRefused
@@ -21,22 +25,22 @@ const (
 )
 
 const (
-	SettlementTTL  = settlementTTL
-	DeliveryMargin = deliveryMargin
+	SettlementTTL  = gnotx.SettlementTTL
+	DeliveryMargin = gnotx.DeliveryMargin
 )
 
-type Settlements = settlements
+type Settlements struct{ s *gnotx.Settlements }
 
-func NewSettlements() *Settlements { return newSettlements() }
+func NewSettlements() *Settlements { return &Settlements{s: gnotx.NewSettlements()} }
 
 // Claim reports whether hash was claimed, and whether it was pending before.
 func (s *Settlements) Claim(hash string, now time.Time) (wasPending, ok bool) {
-	prior, ok := s.claim(hash, now)
-	return prior.state == pending, ok
+	prior, ok := s.s.Claim(hash, now)
+	return prior.State == gnotx.Pending, ok
 }
 
-func (s *Settlements) MarkSettled(hash string, now time.Time) { s.markSettled(hash, hash, now) }
+func (s *Settlements) MarkSettled(hash string, now time.Time) { s.s.MarkSettled(hash, hash, now) }
 
 func (s *Settlements) MarkPending(hash string, now time.Time) {
-	s.markPending(hash, "g1payer", hash, now)
+	s.s.MarkPending(hash, "g1payer", hash, now)
 }

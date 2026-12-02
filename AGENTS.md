@@ -29,6 +29,7 @@ names a language.
 |---|---|
 | `facilitator/` | the `/verify` `/settle` `/supported` HTTP service: upstream's facilitator engine with the gno mechanism registered, plus the rate limit, body caps, §9 reason names and the 503 that carries no verdict |
 | `facilitator/exact/` | the gno mechanism: upstream's `SchemeNetworkFacilitator`, verification, settlement and the reason vocabulary. `exacttest/` holds the fixtures both packages' tests share |
+| `internal/gnotx/` | the chain-facing core every gno facilitator mechanism shares: the signer's account and signature checks, the gnoclient node, the settle-once record, the delivery wait and the chain-refusal test. `facilitator/exact` re-exports what its API names |
 | `server/exact/` | upstream's `SchemeNetworkServer` implemented for gno (package `exact`) |
 | `client/src/` | upstream's `SchemeNetworkClient`, TypeScript; emits to `client/dist/` |
 | `client/exact/` | upstream's `SchemeNetworkClient`, Go. It signs the payment the TypeScript client signs: the same transaction under the same signature bytes, held to it by payments that client signed, committed in `testdata/` (`go generate ./client/exact` signs them again, with npm). The bytes sent are identical too. `keybase/` signs with a key gnokey keeps, in a package of its own so `client/exact` links no keybase or Ledger code |
