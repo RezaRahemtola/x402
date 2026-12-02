@@ -358,3 +358,31 @@ func TestWrapPassesFlushThrough(t *testing.T) {
 	})).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	assert.True(t, rec.Flushed)
 }
+
+// A seller naming each request's payment id is paid under that id through
+// the stock middleware.
+func TestASellerNamedPaymentIDSettles(t *testing.T) {
+	f := &escrowFacilitator{}
+	fs := httptest.NewServer(f.handler())
+	t.Cleanup(fs.Close)
+	inner := seller(t, fs.URL, func(w http.ResponseWriter, r *http.Request) {
+		h, ok := authcapture.HoldFromContext(r.Context())
+		require.True(t, ok)
+		_, _ = w.Write([]byte(h.ID))
+	})
+	ss := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, err := authcapture.WithPaymentID(r.Context(), "task-7")
+		require.NoError(t, err)
+		inner.ServeHTTP(w, r.WithContext(ctx))
+	}))
+	t.Cleanup(ss.Close)
+
+	accepted, paid := buy(t, ss.URL)
+
+	assert.Equal(t, http.StatusOK, paid.StatusCode)
+	assert.Equal(t, "task-7", accepted.Extra["paymentId"])
+	require.Len(t, f.settled, 1)
+	assert.Equal(t, "task-7", f.settled[0].Extra["paymentId"])
+	assert.Equal(t, accepted.Extra["offerMac"], f.settled[0].Extra["offerMac"])
+	assert.Equal(t, "1/task-7", paymentResponse(t, paid).Extra["holdId"])
+}

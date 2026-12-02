@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"time"
@@ -55,6 +56,29 @@ func WithPayment(ctx context.Context, payload *types.PaymentPayload) context.Con
 		st.accepted = &accepted
 	}
 	return context.WithValue(ctx, stateKey{}, st)
+}
+
+type paymentIDKey struct{}
+
+// WithPaymentID returns ctx under which a request is offered payment id id
+// rather than one the scheme mints: for a seller whose escrow realm links a
+// hold to the seller's own record, such as a task, by payment id. id is 1 to
+// 64 of [A-Za-z0-9_-], which every admitted escrow realm takes. Set it before
+// Wrap or WithPayment, on the paid request as on the unpaid one: a paid
+// request is offered its accepted terms again only under the same id.
+func WithPaymentID(ctx context.Context, id string) (context.Context, error) {
+	if id == "" || !validID(id) {
+		return nil, fmt.Errorf("x402: payment id %q is not 1 to 64 of [A-Za-z0-9_-]", id)
+	}
+	return context.WithValue(ctx, paymentIDKey{}, id), nil
+}
+
+func paymentIDOf(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	id, ok := ctx.Value(paymentIDKey{}).(string)
+	return id, ok
 }
 
 func stateOf(ctx context.Context) *requestState {

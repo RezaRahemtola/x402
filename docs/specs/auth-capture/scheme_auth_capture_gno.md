@@ -141,19 +141,23 @@ receiver as `Authorize`'s `payee` takes it.
 | `refundDeadline` | No | integer, Unix seconds | Written equal to `captureDeadline`: the escrow refunds nothing after a capture. The facilitator does not read it. |
 | `ref` | No | `string` | The `ref` argument. Absent binds it to `""`. |
 | `areFeesSponsored` | No | `false` | The client pays the network fee of its `Authorize`. |
+| `offerMac` | No | `string` | Informative: the reference resource server's MAC binding a `paymentId` it was told to use to the deadline and terms. The facilitator does not read it. |
 
 **Identifiers.** The facilitator compares `paymentId` and `ref` for equality only; what an id may
 contain is the realm's to say. The reference realm takes `paymentId`, and a non-empty `ref`, of 1 to
 64 characters of `[A-Za-z0-9._-]`, and aborts on any other. The reference resource server issues
-ids from a narrower set: `paymentId` from `[0-9a-f-]`, and a route's `ref` only from
+ids from a narrower set: `paymentId` from `[0-9a-f-]` (or, named by the seller, `[A-Za-z0-9_-]`), and a route's `ref` only from
 `[A-Za-z0-9_-]`, up to 64 characters. Neither carries `/`, which separates a reference hold id's
 parts.
 
 The reference resource server mints `paymentId` as `<24 hex nonce>-<32 hex HMAC>`, the HMAC keyed by
 a server secret over the nonce, the deadline, the network, `payTo`, `asset`, `amount`,
 `escrowRealm` and `ref`. That lets it settle a paid request under exactly the terms the client
-signed without storing offers, and offer no terms it did not issue. The format is the server's
-business: the facilitator compares `paymentId` for equality only.
+signed without storing offers, and offer no terms it did not issue. A seller whose escrow realm
+links a hold to the seller's own record by payment id (a task id, say) names the id per request
+instead; the server then writes the HMAC over that id, the deadline and the same terms to
+`offerMac`. The format is the server's business: the facilitator compares `paymentId` for equality
+only.
 
 ## Client payment payload
 

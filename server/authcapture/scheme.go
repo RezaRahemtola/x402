@@ -11,7 +11,9 @@
 //		Schemes:     []nethttp.SchemeConfig{{Network: "gno:onyx-1", Server: scheme}},
 //	})(mux))
 //
-// The resource finds its hold with HoldFromContext. A Payee captures it once
+// A seller whose escrow realm links a hold to its own record names the
+// payment id per request with WithPaymentID. The resource finds its hold with
+// HoldFromContext. A Payee captures it once
 // the resource is served, or voids it; a hold left alone past its deadline is
 // the payer's to reclaim. Nothing here captures by itself: the scheme holds no
 // key.
@@ -194,7 +196,7 @@ var fixedTerms = map[string]string{
 }
 
 // schemeTerms are the extra fields the scheme writes itself.
-var schemeTerms = []string{"escrowRealm", "paymentId", "captureDeadline", "refundDeadline"}
+var schemeTerms = []string{"escrowRealm", "paymentId", "captureDeadline", "refundDeadline", "offerMac"}
 
 // EnhancePaymentRequirements states the escrow terms the facilitator binds the
 // payer's Authorize call to: the realm, a payment id and the capture deadline.
@@ -204,6 +206,9 @@ var schemeTerms = []string{"escrowRealm", "paymentId", "captureDeadline", "refun
 // deadline again; any other is offered fresh ones. The paid request is then settled
 // under the terms the payer signed, and a payment accepting terms this seller
 // never issued matches no requirement.
+//
+// A request whose context names its payment id (WithPaymentID) is offered
+// that id, and extra.offerMac binds the deadline to it and to the terms.
 //
 // refundDeadline is the capture deadline: the escrow realm refunds nothing
 // after a capture, and from that deadline on the payer reclaims a hold.
@@ -235,8 +240,11 @@ func (s *Scheme) EnhancePaymentRequirements(
 	extra["escrowRealm"] = s.realm
 	requirements.Extra = extra
 
-	paymentID, deadline := s.offer(ctx, requirements, ref)
+	paymentID, deadline, offerMac := s.offer(ctx, requirements, ref)
 	extra["paymentId"] = paymentID
+	if offerMac != "" {
+		extra["offerMac"] = offerMac
+	}
 	extra["captureDeadline"] = deadline
 	extra["refundDeadline"] = deadline
 	// The payer pays the network fee inside the transaction it signs.
@@ -270,25 +278,35 @@ func validID(s string) bool {
 	return true
 }
 
-// offer is the payment id and capture deadline requirements are offered
-// under: the ones the request's payload accepted when this seller issued them
-// for these same terms and they are still on offer, fresh ones otherwise.
-func (s *Scheme) offer(ctx context.Context, req types.PaymentRequirements, ref string) (string, int64) {
+// offer is the payment id, capture deadline and, for a payment id the seller
+// named, the offer MAC requirements are offered under: the ones the request's
+// payload accepted when this seller issued them for these same terms and they
+// are still on offer, fresh ones otherwise.
+func (s *Scheme) offer(ctx context.Context, req types.PaymentRequirements, ref string) (string, int64, string) {
 	now := s.now().Unix()
+	chosen, isNamed := paymentIDOf(ctx)
 	if acc := acceptedOf(ctx); acc != nil && acc.Scheme == schemeAuthCapture && acc.Network == req.Network {
 		id, _ := acc.Extra["paymentId"].(string)
 		deadline, ok := integer(acc.Extra["captureDeadline"])
 		if ok && deadline > now && deadline <= now+int64(s.window/time.Second) &&
-			deadline-now >= int64(s.slack/time.Second) &&
-			s.issued(id, deadline, req, ref) {
-			return id, deadline
+			deadline-now >= int64(s.slack/time.Second) {
+			if !isNamed && s.issued(id, deadline, req, ref) {
+				return id, deadline, ""
+			}
+			offerMac, _ := acc.Extra["offerMac"].(string)
+			if isNamed && id == chosen && hmac.Equal([]byte(offerMac), []byte(s.namedMac(id, deadline, req, ref))) {
+				return id, deadline, offerMac
+			}
 		}
 	}
 	deadline := now + int64(s.window/time.Second)
+	if isNamed {
+		return chosen, deadline, s.namedMac(chosen, deadline, req, ref)
+	}
 	nonce := make([]byte, 12)
 	_, _ = rand.Read(nonce)
 	n := hex.EncodeToString(nonce)
-	return n + "-" + s.mac(n, deadline, req, ref), deadline
+	return n + "-" + s.mac(n, deadline, req, ref), deadline, ""
 }
 
 // mac binds a payment id's nonce to the deadline and the terms it was issued
@@ -302,6 +320,12 @@ func (s *Scheme) mac(nonce string, deadline int64, req types.PaymentRequirements
 		m.Write([]byte{0})
 	}
 	return hex.EncodeToString(m.Sum(nil)[:16])
+}
+
+// namedMac is a seller-named payment id's offer MAC. The ":" keeps its input
+// apart from a minted id's nonce, which is hex.
+func (s *Scheme) namedMac(id string, deadline int64, req types.PaymentRequirements, ref string) string {
+	return s.mac("named:"+id, deadline, req, ref)
 }
 
 func (s *Scheme) issued(id string, deadline int64, req types.PaymentRequirements, ref string) bool {

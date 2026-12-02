@@ -3,6 +3,7 @@ package authcapture
 import (
 	"context"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -338,4 +339,96 @@ func TestShortWindowsGetHalfAsSlack(t *testing.T) {
 	s, err := NewScheme(Config{EscrowRealm: testRealm, HoldWindow: 10 * time.Minute})
 	require.NoError(t, err)
 	assert.Equal(t, 5*time.Minute, s.slack)
+}
+
+// named is ctx under which the seller names the payment id id.
+func named(t *testing.T, ctx context.Context, id string) context.Context {
+	t.Helper()
+	ctx, err := WithPaymentID(ctx, id)
+	require.NoError(t, err)
+	return ctx
+}
+
+// A seller naming the payment id, such as an escrow realm's own task id, gets
+// it offered as is, its deadline bound to it by extra.offerMac.
+func TestASellerNamedPaymentIDIsOffered(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	s := newTestScheme(t, now)
+
+	extra := enhance(t, s, named(t, context.Background(), "task-42"), baseRequirements()).Extra
+
+	assert.Equal(t, "task-42", extra["paymentId"])
+	assert.Equal(t, now.Add(DefaultHoldWindow).Unix(), extra["captureDeadline"])
+	assert.Regexp(t, `^[0-9a-f]{32}$`, extra["offerMac"])
+}
+
+func TestAMintedPaymentIDCarriesNoOfferMac(t *testing.T) {
+	s := newTestScheme(t, time.Unix(1_800_000_000, 0))
+
+	assert.NotContains(t, enhance(t, s, context.Background(), baseRequirements()).Extra, "offerMac")
+}
+
+func TestANamedPaymentIDKeepsItsTermsOnTheRetry(t *testing.T) {
+	issued := time.Unix(1_800_000_000, 0)
+	s := newTestScheme(t, issued)
+	accepted := enhance(t, s, named(t, context.Background(), "task-42"), baseRequirements())
+
+	s.now = func() time.Time { return issued.Add(6 * time.Minute) }
+	again := enhance(t, s, named(t, offered(accepted), "task-42"), baseRequirements())
+
+	assert.Equal(t, accepted.Extra, again.Extra)
+}
+
+func TestANamedOfferThisSellerDidNotIssueIsNotOfferedAgain(t *testing.T) {
+	issued := time.Unix(1_800_000_000, 0)
+	s := newTestScheme(t, issued)
+	accepted := enhance(t, s, named(t, context.Background(), "task-42"), baseRequirements())
+	deadline := accepted.Extra["captureDeadline"].(int64)
+
+	for name, tamper := range map[string]func(*types.PaymentRequirements){
+		"deadline": func(r *types.PaymentRequirements) { r.Extra["captureDeadline"] = deadline - 3000 },
+		"mac":      func(r *types.PaymentRequirements) { r.Extra["offerMac"] = "00000000000000000000000000000000" },
+		"no mac":   func(r *types.PaymentRequirements) { delete(r.Extra, "offerMac") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			forged := accepted
+			forged.Extra = maps.Clone(accepted.Extra)
+			tamper(&forged)
+			s.now = func() time.Time { return issued.Add(time.Minute) }
+			again := enhance(t, s, named(t, offered(forged), "task-42"), baseRequirements())
+			assert.Equal(t, "task-42", again.Extra["paymentId"])
+			assert.Equal(t, issued.Add(time.Minute+DefaultHoldWindow).Unix(), again.Extra["captureDeadline"])
+		})
+	}
+}
+
+// An offer named for one request is not offered again to a request the
+// seller names another id for, nor to one it names none for.
+func TestANamedOfferIsBoundToItsID(t *testing.T) {
+	s := newTestScheme(t, time.Unix(1_800_000_000, 0))
+	accepted := enhance(t, s, named(t, context.Background(), "task-42"), baseRequirements())
+
+	other := enhance(t, s, named(t, offered(accepted), "task-43"), baseRequirements())
+	assert.Equal(t, "task-43", other.Extra["paymentId"])
+	assert.NotEqual(t, accepted.Extra["offerMac"], other.Extra["offerMac"])
+
+	unnamed := enhance(t, s, offered(accepted), baseRequirements())
+	assert.NotEqual(t, "task-42", unnamed.Extra["paymentId"])
+	assert.NotContains(t, unnamed.Extra, "offerMac")
+}
+
+func TestWithPaymentIDRefusesWhatEscrowRealmsRefuse(t *testing.T) {
+	for _, id := range []string{"", "a/b", "a b", "a.b", strings.Repeat("a", 65)} {
+		_, err := WithPaymentID(context.Background(), id)
+		assert.Error(t, err, "%q", id)
+	}
+}
+
+func TestARouteCannotSetTheOfferMac(t *testing.T) {
+	s := newTestScheme(t, time.Unix(1_800_000_000, 0))
+	req := baseRequirements()
+	req.Extra = map[string]any{"offerMac": "x"}
+
+	_, err := s.EnhancePaymentRequirements(context.Background(), req, types.SupportedKind{}, nil)
+	assert.Error(t, err)
 }
