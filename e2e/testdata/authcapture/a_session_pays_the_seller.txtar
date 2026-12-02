@@ -9,6 +9,7 @@ loadpkg gno.land/r/x402/escrow $WORK/escrow
 
 adduser seller
 adduser owner
+adduser scoped
 adduser narrow
 
 gnoland start
@@ -41,20 +42,37 @@ x402payee capture gno.land/r/x402/escrow $HOLD_ID
 gnokey query vm/qeval --data "gno.land/r/x402/escrow.HoldState(\"$HOLD_ID\")"
 stdout 'captured 250000 '$seller_user_addr
 
-# Another owner registers the same key for bank sends only. Its session
+# A second owner registers the same key for calls into the escrow realm's
+# namespace rather than the realm itself, which covers every realm under it.
+# It pays as well.
+gnokey maketx call -pkgpath gno.land/r/x402/escrow -func Open -send 1000000ugnot -gas-fee 1000000ugnot -gas-wanted 10000000 -broadcast -chainid=tendermint_test scoped
+stdout '\(2 uint64\)'
+gnokey maketx session create -pubkey gpub1pgfj7ard9eg82cjtv4u4xetrwqer2dntxyfzxz3pq09lvqmfhfr2dse7d3c035nvf2uj34ecr06up6rqmpf0dv7d05kj5724h7r -allow-paths vm/exec:gno.land/r/x402 -spend-limit 1000000ugnot -expires-at 1h -gas-fee 4000ugnot -gas-wanted 2000000 -broadcast -chainid tendermint_test scoped
+stdout OK!
+
+env X402_SESSION_MASTER=$scoped_user_addr
+x402buy 2
+stdout '"status":200'
+stdout '"payer":"'$scoped_user_addr'"'
+gnokey query vm/qeval --data "gno.land/r/x402/escrow.HoldState(\"$HOLD_ID\")"
+stdout 'held 250000 '$seller_user_addr
+gnokey query vm/qeval --data "gno.land/r/x402/escrow.Free(2)"
+stdout '\(750000 int64\)'
+
+# A last owner registers the same key for bank sends only. Its session
 # cannot call the escrow realm: the facilitator's simulation says so, nothing
 # is broadcast, and nothing is held. The chain's own words stay in the
 # facilitator's log: the seller's middleware relays the reason, not the
 # message.
 gnokey maketx call -pkgpath gno.land/r/x402/escrow -func Open -send 1000000ugnot -gas-fee 1000000ugnot -gas-wanted 10000000 -broadcast -chainid=tendermint_test narrow
-stdout '\(2 uint64\)'
+stdout '\(3 uint64\)'
 gnokey maketx session create -pubkey gpub1pgfj7ard9eg82cjtv4u4xetrwqer2dntxyfzxz3pq09lvqmfhfr2dse7d3c035nvf2uj34ecr06up6rqmpf0dv7d05kj5724h7r -allow-paths bank/send -spend-limit 1000000ugnot -expires-at 1h -gas-fee 4000ugnot -gas-wanted 2000000 -broadcast -chainid tendermint_test narrow
 stdout OK!
 
 env X402_SESSION_MASTER=$narrow_user_addr
-x402buy 2
+x402buy 3
 stdout '"status":402'
 stdout '"reason":"invalid_auth_capture_gno_simulation_failed"'
 stdout '"transaction":""'
-gnokey query vm/qeval --data "gno.land/r/x402/escrow.Free(2)"
+gnokey query vm/qeval --data "gno.land/r/x402/escrow.Free(3)"
 stdout '\(1000000 int64\)'

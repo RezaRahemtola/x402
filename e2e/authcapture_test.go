@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -76,6 +77,7 @@ func TestAuthCaptureHoldsInTheEscrowRealm(t *testing.T) {
 			"x402repay":       authCaptureRepayCmd,
 			"x402replay":      authCaptureReplayCmd,
 			"x402payee":       authCapturePayeeCmd,
+			"x402waitpast":    waitPastCmd,
 		},
 	}
 	writableGnoRoot(t)
@@ -107,14 +109,23 @@ func nodeRPC(ts *testscript.TestScript) *rpcclient.RPCClient {
 }
 
 // x402authorize signs, as test1, an Authorize of amount ugnot from budget gid
-// for payee under paymentID, due in an hour, and posts it to the facilitator's
-// /settle with the requirements it answers. It prints the facilitator's answer.
+// for payee under paymentID, due in an hour or in the seconds given, and posts
+// it to the facilitator's /settle with the requirements it answers. It prints
+// the facilitator's answer and sets HOLD_DEADLINE to the deadline, in Unix
+// seconds.
 func authorizeCmd(ts *testscript.TestScript, neg bool, args []string) {
-	if neg || len(args) != 5 {
-		ts.Fatalf("usage: x402authorize <escrow-realm> <gid> <payee> <amount> <paymentID>")
+	if neg || (len(args) != 5 && len(args) != 6) {
+		ts.Fatalf("usage: x402authorize <escrow-realm> <gid> <payee> <amount> <paymentID> [<due-in-seconds>]")
 	}
 	realm, gid, payee, amount, paymentID := args[0], args[1], args[2], args[3], args[4]
-	deadline := time.Now().Add(time.Hour).Unix()
+	due := time.Hour
+	if len(args) == 6 {
+		seconds, err := strconv.Atoi(args[5])
+		ts.Check(err)
+		due = time.Duration(seconds) * time.Second
+	}
+	deadline := time.Now().Add(due).Unix()
+	ts.Setenv("HOLD_DEADLINE", strconv.FormatInt(deadline, 10))
 	transaction := signAuthorize(ts, realm, gid, payee, amount, paymentID, strconv.FormatInt(deadline, 10))
 
 	requirements := types.PaymentRequirements{
@@ -186,9 +197,11 @@ func signAuthorize(ts *testscript.TestScript, realm string, args ...string) stri
 	return base64.StdEncoding.EncodeToString(raw)
 }
 
-// x402seller stands up a seller of GET /answer at 250000ugnot to seller,
-// held in the escrow realm named, settling through the facilitator
-// x402facilitator started. The answer is the id of the hold paying for it.
+// x402seller stands up a seller of GET /answer and GET /outage at 250000ugnot
+// each to seller, held in the escrow realm named, settling through the
+// facilitator x402facilitator started. /answer answers with the id of the hold
+// paying for it; /outage fails with 503 after the hold is placed, its body the
+// hold's id, as a seller whose upstream is down.
 func authCaptureSellerCmd(ts *testscript.TestScript, neg bool, args []string) {
 	if neg || len(args) != 1 {
 		ts.Fatalf("usage: x402seller <escrow-realm>")
@@ -205,13 +218,24 @@ func authCaptureSellerCmd(ts *testscript.TestScript, neg bool, args []string) {
 		}
 		_, _ = io.WriteString(w, hold.ID)
 	})
+	mux.HandleFunc("GET /outage", func(w http.ResponseWriter, r *http.Request) {
+		hold, ok := serverauthcapture.HoldFromContext(r.Context())
+		if !ok {
+			http.Error(w, "no hold", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, hold.ID)
+	})
 	facilitatorClient := x402http.NewHTTPFacilitatorClient(&x402http.FacilitatorConfig{URL: ts.Getenv("FACILITATOR_URL")})
+	accepts := x402http.PaymentOptions{{
+		Scheme: "auth-capture", PayTo: ts.Getenv("seller_user_addr"), Network: network,
+		Price: x402.AssetAmount{Asset: "ugnot", Amount: "250000"},
+	}}
 	server := httptest.NewServer(serverauthcapture.Wrap(nethttpmw.X402Payment(nethttpmw.Config{
 		Routes: x402http.RoutesConfig{
-			"GET /answer": {Accepts: x402http.PaymentOptions{{
-				Scheme: "auth-capture", PayTo: ts.Getenv("seller_user_addr"), Network: network,
-				Price: x402.AssetAmount{Asset: "ugnot", Amount: "250000"},
-			}}},
+			"GET /answer": {Accepts: accepts},
+			"GET /outage": {Accepts: accepts},
 		},
 		Facilitator:            serverauthcapture.RelayApprovals(facilitatorClient),
 		Schemes:                []nethttpmw.SchemeConfig{{Network: network, Server: scheme}},
@@ -222,19 +246,23 @@ func authCaptureSellerCmd(ts *testscript.TestScript, neg bool, args []string) {
 	ts.Setenv("ESCROW_REALM", args[0])
 }
 
-// x402buy buys GET /answer from the seller x402seller started with the
-// TypeScript client, authorizing from budget gid: as test1, or as the session
-// key X402_MNEMONIC under X402_SESSION_MASTER when both are set. It prints the
-// buyer's report, sets HOLD_ID to the body of an answer that was served, and
-// keeps the PAYMENT-SIGNATURE sent and the offer it accepted for x402replay
-// and x402repay.
+// x402buy buys GET /answer, or the route given, from the seller x402seller
+// started with the TypeScript client, authorizing from budget gid: as test1,
+// or as the session key X402_MNEMONIC under X402_SESSION_MASTER when both are
+// set. It prints the buyer's report, sets HOLD_ID to the body of an answer the
+// resource gave, and keeps the PAYMENT-SIGNATURE sent and the offer it
+// accepted for x402replay and x402repay.
 func authCaptureBuyCmd(ts *testscript.TestScript, neg bool, args []string) {
-	if neg || len(args) != 1 {
-		ts.Fatalf("usage: x402buy <gid>")
+	if neg || len(args) < 1 || len(args) > 2 {
+		ts.Fatalf("usage: x402buy <gid> [/route]")
+	}
+	route := "/answer"
+	if len(args) == 2 {
+		route = args[1]
 	}
 	cmd := exec.Command("node", ts.Getenv("X402_AUTHCAPTURE_BUYER"))
 	cmd.Env = append(os.Environ(),
-		"X402_SELLER_URL="+ts.Getenv("SELLER_URL")+"/answer",
+		"X402_SELLER_URL="+ts.Getenv("SELLER_URL")+route,
 		"X402_GNO_RPC="+ts.Getenv("RPC_ADDR"),
 		"X402_GRANT="+args[0],
 		"X402_ESCROW_REALM="+ts.Getenv("ESCROW_REALM"),
@@ -253,7 +281,8 @@ func authCaptureBuyCmd(ts *testscript.TestScript, neg bool, args []string) {
 		Signature string `json:"signature"`
 	}
 	ts.Check(json.Unmarshal(out, &report))
-	if report.Status == http.StatusOK {
+	// A 402 is the middleware's answer: the resource did not run.
+	if report.Status != http.StatusPaymentRequired {
 		ts.Setenv("HOLD_ID", report.Body)
 	}
 	// A buyer that sent no payment leaves nothing to replay.
@@ -292,8 +321,8 @@ func authCaptureRepayCmd(ts *testscript.TestScript, neg bool, args []string) {
 	sendPayment(ts, ts.Getenv("SELLER_URL")+"/answer", base64.StdEncoding.EncodeToString(payload))
 }
 
-// x402replay sends the PAYMENT-SIGNATURE x402pay sent last once more, and
-// prints the answer as x402pay does.
+// x402replay sends the PAYMENT-SIGNATURE x402buy sent last once more, and
+// prints the answer's status, body and receipt.
 func authCaptureReplayCmd(ts *testscript.TestScript, neg bool, args []string) {
 	if neg || len(args) != 0 {
 		ts.Fatalf("usage: x402replay")
@@ -320,9 +349,21 @@ func sendPayment(ts *testscript.TestScript, url, signature string) {
 	ts.Check(err)
 }
 
-// x402payee captures or voids a hold in the escrow realm as seller.
+// x402waitpast waits until the wall clock is a second past the Unix time
+// given, so a block committed after it carries a later time.
+func waitPastCmd(ts *testscript.TestScript, neg bool, args []string) {
+	if neg || len(args) != 1 {
+		ts.Fatalf("usage: x402waitpast <unix-seconds>")
+	}
+	deadline, err := strconv.ParseInt(args[0], 10, 64)
+	ts.Check(err)
+	time.Sleep(time.Until(time.Unix(deadline+1, 0)))
+}
+
+// x402payee captures or voids a hold in the escrow realm as seller. Negated,
+// it expects the realm to refuse, and prints the reason.
 func authCapturePayeeCmd(ts *testscript.TestScript, neg bool, args []string) {
-	if neg || len(args) != 3 || (args[0] != "capture" && args[0] != "void") {
+	if len(args) != 3 || (args[0] != "capture" && args[0] != "void") {
 		ts.Fatalf("usage: x402payee capture|void <escrow-realm> <hold-id>")
 	}
 	key, err := integration.GeneratePrivKeyFromMnemonic(ts.Getenv("seller_user_seed"), "", 0, 0)
@@ -338,6 +379,15 @@ func authCapturePayeeCmd(ts *testscript.TestScript, neg bool, args []string) {
 		settle = payee.Void
 	}
 	hash, err := settle(context.Background(), args[2])
+	if neg {
+		var refused *serverauthcapture.RefusedError
+		if !errors.As(err, &refused) {
+			ts.Fatalf("x402payee: want a refusal, got %v", err)
+		}
+		_, err = fmt.Fprintf(ts.Stdout(), "refused %s\n", refused.Reason)
+		ts.Check(err)
+		return
+	}
 	ts.Check(err)
 	_, err = fmt.Fprintf(ts.Stdout(), "%s %s\n", args[0], hash)
 	ts.Check(err)

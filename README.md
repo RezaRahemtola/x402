@@ -178,7 +178,8 @@ make help                # Every target
 Go client, and asserts the balances changed. It also settles one payment twice at once in three
 arrangements of facilitators and nodes, replays a settled payment to assert it is refused, and
 places `auth-capture` holds in the reference escrow realm through the facilitator, including with
-the JS client, as an account and as a session key, for a seller that captures and voids them.
+the JS client, as an account and as a session key, for a seller that captures and voids them,
+voids one whose resource failed, and leaves one to be reclaimed after its deadline.
 
 Built against [`github.com/x402-foundation/x402/go/v2`](https://github.com/x402-foundation/x402) for
 the protocol and [`gnolang/gno`](https://github.com/gnolang/gno) for the chain.

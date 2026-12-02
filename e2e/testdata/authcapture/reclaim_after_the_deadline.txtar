@@ -1,0 +1,47 @@
+# A seller that never captures a hold loses it at the deadline: the seller's
+# capture is refused as expired, and anyone may reclaim the hold into the
+# payer's budget.
+#
+# The deadline is seconds out so the scenario can wait it out. The realm
+# reads its clock from the block, and a block's time is when the block before
+# it was committed: after the wait, one block brings the chain's clock past
+# the deadline before the next one is read against it.
+loadpkg gno.land/r/x402/escrow $WORK/escrow
+
+adduser seller
+adduser anyone
+
+gnoland start
+
+# test1 opens budget 1 with 1 GNOT.
+gnokey maketx call -pkgpath gno.land/r/x402/escrow -func Open -send 1000000ugnot -gas-fee 1000000ugnot -gas-wanted 10000000 -broadcast -chainid=tendermint_test test1
+stdout '\(1 uint64\)'
+
+x402facilitator gno.land/r/x402/escrow
+
+# A hold due in 15 seconds.
+x402authorize gno.land/r/x402/escrow 1 $seller_user_addr 250000 order-1 15
+stdout '"success":true'
+stdout '"holdId":"1/order-1"'
+gnokey query vm/qeval --data "gno.land/r/x402/escrow.Free(1)"
+stdout '\(750000 int64\)'
+
+# Before the deadline, no one reclaims it.
+gnokey maketx call -pkgpath gno.land/r/x402/escrow -func Reclaim -args 1/order-1 -gas-fee 1000000ugnot -gas-wanted 10000000 -broadcast -chainid=tendermint_test anyone
+stdout '\("bad_state" string\)'
+
+x402waitpast $HOLD_DEADLINE
+gnokey maketx send -send 1ugnot -to $anyone_user_addr -gas-fee 1000000ugnot -gas-wanted 10000000 -broadcast -chainid=tendermint_test anyone
+stdout OK!
+
+# After it, the seller can no longer capture it.
+! x402payee capture gno.land/r/x402/escrow 1/order-1
+stdout 'refused expired'
+
+# Anyone reclaims it, and the budget is whole again.
+gnokey maketx call -pkgpath gno.land/r/x402/escrow -func Reclaim -args 1/order-1 -gas-fee 1000000ugnot -gas-wanted 10000000 -broadcast -chainid=tendermint_test anyone
+stdout '\("ok" string\)'
+gnokey query vm/qeval --data "gno.land/r/x402/escrow.HoldState(\"1/order-1\")"
+stdout 'reclaimed 250000 '$seller_user_addr
+gnokey query vm/qeval --data "gno.land/r/x402/escrow.Free(1)"
+stdout '\(1000000 int64\)'

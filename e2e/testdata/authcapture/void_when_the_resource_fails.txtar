@@ -1,0 +1,42 @@
+# The resource fails after the hold is placed, so the seller voids it and the
+# payer's budget has the price back.
+#
+# auth-capture holds before the resource runs, so a resource that fails
+# cannot unwind the payment by not settling, as exact does: the hold is
+# already in the realm, and stays there until the seller voids it or, failing
+# that, it is reclaimed into the budget after its deadline.
+[!jsclient] skip 'the JS mechanism is not built; run make js'
+
+loadpkg gno.land/r/x402/escrow $WORK/escrow
+
+adduser seller
+
+gnoland start
+
+# test1 opens budget 1 with 1 GNOT.
+gnokey maketx call -pkgpath gno.land/r/x402/escrow -func Open -send 1000000ugnot -gas-fee 1000000ugnot -gas-wanted 10000000 -broadcast -chainid=tendermint_test test1
+stdout '\(1 uint64\)'
+
+x402facilitator gno.land/r/x402/escrow
+x402seller gno.land/r/x402/escrow
+
+# The hold is placed, then the resource fails.
+x402buy 1 /outage
+stdout '"status":503'
+stdout '"body":"1/[0-9a-f]{24}-[0-9a-f]{32}"'
+gnokey query vm/qeval --data "gno.land/r/x402/escrow.HoldState(\"$HOLD_ID\")"
+stdout 'held 250000 '$seller_user_addr
+gnokey query vm/qeval --data "gno.land/r/x402/escrow.Free(1)"
+stdout '\(750000 int64\)'
+
+# The seller voids it, and the budget is whole again.
+x402payee void gno.land/r/x402/escrow $HOLD_ID
+stdout 'void [0-9a-f]+'
+gnokey query vm/qeval --data "gno.land/r/x402/escrow.HoldState(\"$HOLD_ID\")"
+stdout 'voided 250000 '$seller_user_addr
+gnokey query vm/qeval --data "gno.land/r/x402/escrow.Free(1)"
+stdout '\(1000000 int64\)'
+
+# A voided hold cannot be captured.
+! x402payee capture gno.land/r/x402/escrow $HOLD_ID
+stdout 'refused bad_state'
