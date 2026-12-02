@@ -193,6 +193,10 @@ allowlisted escrow realm's `Authorize`, and capture, void and reclaim run in tha
 mechanism is `server/authcapture`, and its client mechanism `@gnolang/x402/auth-capture/client`,
 in TypeScript only.
 
+Both schemes are written up as x402-foundation network bindings in
+[`docs/specs/exact/scheme_exact_gno.md`](docs/specs/exact/scheme_exact_gno.md) and
+[`docs/specs/auth-capture/scheme_auth_capture_gno.md`](docs/specs/auth-capture/scheme_auth_capture_gno.md).
+
 Not implemented: dollar-string pricing, gno in the middleware's browser paywall (the weather
 example serves its own page), payload `extensions`, and a CAIP-2 namespace registration. The
 schema does not require a registration: `near:testnet` ships without one.
