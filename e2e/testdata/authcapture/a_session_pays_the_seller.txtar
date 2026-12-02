@@ -1,0 +1,60 @@
+# An agent pays an auth-capture seller with a session key its owner
+# registered: the TypeScript client signs the Authorize with the session key,
+# and the realm draws the hold from the owner's budget. The session's spend
+# limit covers the fee and the storage deposit; the held amount comes from
+# what the owner deposited in the realm.
+[!jsclient] skip 'the JS mechanism is not built; run make js'
+
+loadpkg gno.land/r/x402/escrow $WORK/escrow
+
+adduser seller
+adduser owner
+adduser narrow
+
+gnoland start
+
+# The owner opens budget 1 with 1 GNOT, and registers the agent's key, the
+# public key of X402_MNEMONIC below, for calls into the escrow realm only.
+gnokey maketx call -pkgpath gno.land/r/x402/escrow -func Open -send 1000000ugnot -gas-fee 1000000ugnot -gas-wanted 10000000 -broadcast -chainid=tendermint_test owner
+stdout '\(1 uint64\)'
+gnokey maketx session create -pubkey gpub1pgfj7ard9eg82cjtv4u4xetrwqer2dntxyfzxz3pq09lvqmfhfr2dse7d3c035nvf2uj34ecr06up6rqmpf0dv7d05kj5724h7r -allow-paths vm/exec:gno.land/r/x402/escrow -spend-limit 1000000ugnot -expires-at 1h -gas-fee 4000ugnot -gas-wanted 2000000 -broadcast -chainid tendermint_test owner
+stdout OK!
+
+x402facilitator gno.land/r/x402/escrow
+x402seller gno.land/r/x402/escrow
+
+env X402_MNEMONIC='dance carry grunt uphold cloth wire usage usage clock reduce surprise page destroy reopen multiply away defense promote person web cigar immense armed enough'
+env X402_SESSION_MASTER=$owner_user_addr
+
+# The resource is served, and the receipt names the owner as the payer.
+x402buy 1
+stdout '"status":200'
+stdout '"payer":"'$owner_user_addr'"'
+stdout '"holdId":"1/[0-9a-f]{24}-[0-9a-f]{32}"'
+
+gnokey query vm/qeval --data "gno.land/r/x402/escrow.HoldState(\"$HOLD_ID\")"
+stdout 'held 250000 '$seller_user_addr
+gnokey query vm/qeval --data "gno.land/r/x402/escrow.Free(1)"
+stdout '\(750000 int64\)'
+
+x402payee capture gno.land/r/x402/escrow $HOLD_ID
+gnokey query vm/qeval --data "gno.land/r/x402/escrow.HoldState(\"$HOLD_ID\")"
+stdout 'captured 250000 '$seller_user_addr
+
+# Another owner registers the same key for bank sends only. Its session
+# cannot call the escrow realm: the facilitator's simulation says so, nothing
+# is broadcast, and nothing is held. The chain's own words stay in the
+# facilitator's log: the seller's middleware relays the reason, not the
+# message.
+gnokey maketx call -pkgpath gno.land/r/x402/escrow -func Open -send 1000000ugnot -gas-fee 1000000ugnot -gas-wanted 10000000 -broadcast -chainid=tendermint_test narrow
+stdout '\(2 uint64\)'
+gnokey maketx session create -pubkey gpub1pgfj7ard9eg82cjtv4u4xetrwqer2dntxyfzxz3pq09lvqmfhfr2dse7d3c035nvf2uj34ecr06up6rqmpf0dv7d05kj5724h7r -allow-paths bank/send -spend-limit 1000000ugnot -expires-at 1h -gas-fee 4000ugnot -gas-wanted 2000000 -broadcast -chainid tendermint_test narrow
+stdout OK!
+
+env X402_SESSION_MASTER=$narrow_user_addr
+x402buy 2
+stdout '"status":402'
+stdout '"reason":"invalid_auth_capture_gno_simulation_failed"'
+stdout '"transaction":""'
+gnokey query vm/qeval --data "gno.land/r/x402/escrow.Free(2)"
+stdout '\(1000000 int64\)'

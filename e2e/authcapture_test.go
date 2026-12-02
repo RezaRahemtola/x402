@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -36,29 +37,43 @@ import (
 
 // TestAuthCaptureHoldsInTheEscrowRealm settles auth-capture authorizations
 // against a real node running the reference escrow realm in examples/escrow,
-// and asserts on the realm's own state: posted straight to the facilitator's
-// /settle, and paid to a seller running server/authcapture, which captures
-// and voids the holds it was paid with.
-//
-// No buyer mechanism speaks auth-capture yet, so the scenarios sign the
-// Authorize call here.
+// and asserts on the realm's own state: signed here and posted straight to
+// the facilitator's /settle, and paid by the TypeScript client, as an account
+// and as a session, to a seller running server/authcapture, which captures and
+// voids the holds it was paid with.
 func TestAuthCaptureHoldsInTheEscrowRealm(t *testing.T) {
 	wd, err := os.Getwd()
 	require.NoError(t, err)
 	escrowDir := filepath.Join(wd, "..", "examples", "escrow")
+	buyer := filepath.Join(wd, "authcapture_buyer.mjs")
+	_, err = os.Stat(buyer)
+	require.NoError(t, err, "the auth-capture buyer is committed, so this path is wrong")
+	clientBuilt := filepath.Join(wd, "..", "client", "dist", "auth-capture", "client.mjs")
 
 	params := testscript.Params{
 		Dir: "testdata/authcapture",
 		// loadpkg reads a package from inside the script's work directory only,
 		// so each script gets its own copy of the realm at $WORK/escrow.
 		Setup: func(env *testscript.Env) error {
+			env.Setenv("X402_AUTHCAPTURE_BUYER", buyer)
 			return os.CopyFS(filepath.Join(env.WorkDir, "escrow"), os.DirFS(escrowDir))
+		},
+		// [jsclient] holds when the client x402buy imports is built: building it
+		// needs npm, which a Go-only checkout may lack, so a scenario that buys
+		// with it skips without one.
+		Condition: func(cond string) (bool, error) {
+			if cond != "jsclient" {
+				return false, fmt.Errorf("unknown condition %q", cond)
+			}
+			_, err := os.Stat(clientBuilt)
+			return err == nil, nil
 		},
 		Cmds: map[string]func(ts *testscript.TestScript, neg bool, args []string){
 			"x402facilitator": authCaptureFacilitatorCmd,
 			"x402authorize":   authorizeCmd,
 			"x402seller":      authCaptureSellerCmd,
-			"x402pay":         authCapturePayCmd,
+			"x402buy":         authCaptureBuyCmd,
+			"x402repay":       authCaptureRepayCmd,
 			"x402replay":      authCaptureReplayCmd,
 			"x402payee":       authCapturePayeeCmd,
 		},
@@ -204,55 +219,77 @@ func authCaptureSellerCmd(ts *testscript.TestScript, neg bool, args []string) {
 	})(mux)))
 	ts.Defer(server.Close)
 	ts.Setenv("SELLER_URL", server.URL)
+	ts.Setenv("ESCROW_REALM", args[0])
 }
 
-// x402pay buys GET /answer from the seller x402seller started, paying from
-// test1's budget gid: it reads the offer, signs an Authorize for exactly its
-// terms and sends it. With -again it pays the offer it paid last time instead,
-// in a fresh transaction. It prints the answer's status, body and receipt,
-// sets HOLD_ID to the body of an answer that was served, and keeps the
-// PAYMENT-SIGNATURE it sent for x402replay.
-func authCapturePayCmd(ts *testscript.TestScript, neg bool, args []string) {
-	again := len(args) == 2 && args[0] == "-again"
-	if neg || !(len(args) == 1 || again) {
-		ts.Fatalf("usage: x402pay [-again] <gid>")
+// x402buy buys GET /answer from the seller x402seller started with the
+// TypeScript client, authorizing from budget gid: as test1, or as the session
+// key X402_MNEMONIC under X402_SESSION_MASTER when both are set. It prints the
+// buyer's report, sets HOLD_ID to the body of an answer that was served, and
+// keeps the PAYMENT-SIGNATURE sent and the offer it accepted for x402replay
+// and x402repay.
+func authCaptureBuyCmd(ts *testscript.TestScript, neg bool, args []string) {
+	if neg || len(args) != 1 {
+		ts.Fatalf("usage: x402buy <gid>")
 	}
-	gid := args[len(args)-1]
-	url := ts.Getenv("SELLER_URL") + "/answer"
+	cmd := exec.Command("node", ts.Getenv("X402_AUTHCAPTURE_BUYER"))
+	cmd.Env = append(os.Environ(),
+		"X402_SELLER_URL="+ts.Getenv("SELLER_URL")+"/answer",
+		"X402_GNO_RPC="+ts.Getenv("RPC_ADDR"),
+		"X402_GRANT="+args[0],
+		"X402_ESCROW_REALM="+ts.Getenv("ESCROW_REALM"),
+		"X402_MNEMONIC="+ts.Getenv("X402_MNEMONIC"),
+		"X402_SESSION_MASTER="+ts.Getenv("X402_SESSION_MASTER"),
+	)
+	cmd.Stderr = ts.Stderr()
+	out, err := cmd.Output()
+	ts.Check(err)
+	_, err = ts.Stdout().Write(append(out, '\n'))
+	ts.Check(err)
 
-	var offer types.PaymentRequirements
-	if again {
-		ts.Check(json.Unmarshal([]byte(ts.Getenv("LAST_OFFER")), &offer))
-	} else {
-		unpaid, err := http.Get(url)
-		ts.Check(err)
-		ts.Check(unpaid.Body.Close())
-		if unpaid.StatusCode != http.StatusPaymentRequired {
-			ts.Fatalf("x402pay: unpaid request answered %d", unpaid.StatusCode)
-		}
-		terms, err := base64.StdEncoding.DecodeString(unpaid.Header.Get("PAYMENT-REQUIRED"))
-		ts.Check(err)
-		var required x402.PaymentRequired
-		ts.Check(json.Unmarshal(terms, &required))
-		offer = required.Accepts[0]
-		raw, err := json.Marshal(offer)
-		ts.Check(err)
-		ts.Setenv("LAST_OFFER", string(raw))
+	var report struct {
+		Status    int    `json:"status"`
+		Body      string `json:"body"`
+		Signature string `json:"signature"`
 	}
+	ts.Check(json.Unmarshal(out, &report))
+	if report.Status == http.StatusOK {
+		ts.Setenv("HOLD_ID", report.Body)
+	}
+	// A buyer that sent no payment leaves nothing to replay.
+	if report.Signature == "" {
+		return
+	}
+	ts.Setenv("LAST_SIGNATURE", report.Signature)
+	sent, err := base64.StdEncoding.DecodeString(report.Signature)
+	ts.Check(err)
+	var payload types.PaymentPayload
+	ts.Check(json.Unmarshal(sent, &payload))
+	offer, err := json.Marshal(payload.Accepted)
+	ts.Check(err)
+	ts.Setenv("LAST_OFFER", string(offer))
+}
+
+// x402repay pays the offer x402buy paid last once more from test1's budget
+// gid, in a fresh transaction signed here. It prints the answer's status, body
+// and receipt.
+func authCaptureRepayCmd(ts *testscript.TestScript, neg bool, args []string) {
+	if neg || len(args) != 1 {
+		ts.Fatalf("usage: x402repay <gid>")
+	}
+	var offer types.PaymentRequirements
+	ts.Check(json.Unmarshal([]byte(ts.Getenv("LAST_OFFER")), &offer))
 	deadline, ok := offer.Extra["captureDeadline"].(float64)
 	if !ok {
-		ts.Fatalf("x402pay: the offer names no capture deadline")
+		ts.Fatalf("x402repay: the offer names no capture deadline")
 	}
-
-	transaction := signAuthorize(ts, offer.Extra["escrowRealm"].(string), gid, offer.PayTo, offer.Amount,
+	transaction := signAuthorize(ts, offer.Extra["escrowRealm"].(string), args[0], offer.PayTo, offer.Amount,
 		offer.Extra["paymentId"].(string), strconv.FormatInt(int64(deadline), 10))
 	payload, err := json.Marshal(types.PaymentPayload{
 		X402Version: 2, Accepted: offer, Payload: map[string]any{"transaction": transaction},
 	})
 	ts.Check(err)
-	signature := base64.StdEncoding.EncodeToString(payload)
-	ts.Setenv("LAST_SIGNATURE", signature)
-	sendPayment(ts, url, signature)
+	sendPayment(ts, ts.Getenv("SELLER_URL")+"/answer", base64.StdEncoding.EncodeToString(payload))
 }
 
 // x402replay sends the PAYMENT-SIGNATURE x402pay sent last once more, and

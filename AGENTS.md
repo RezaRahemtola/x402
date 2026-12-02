@@ -38,7 +38,7 @@ names a language.
 | `cmd/gnofacilitator/` | the binary |
 | `examples/escrow/` | the unaudited reference escrow realm, for tests and illustration auth-capture settles into (`gno.land/r/x402/escrow` in the e2e): budgets, `Authorize`, `Capture`, `Void`, `Reclaim`. `gno test .` in that directory runs its own tests |
 | `examples/weather/` | the demo: a priced endpoint (`main.go`), the page a browser gets and pays through with Adena (`paywall.html`, `paywall.js`, tested by `make js-test`), the buyer that pays it from a script (`buy.mjs`, also the root package's `x402-gno` command) and its Go twin (`x402-gno/`, the same arguments, environment and output), and a Makefile that runs the seller, `buy.mjs` and a facilitator |
-| `e2e/` | real payments through real nodes — its own Go module. `buyer.mjs` beside it is the buyer the contract scenarios drive; the happy path, the session payment, the pending settlement, the refused one, the duplicate one and the unfunded payer drive `examples/weather/buy.mjs`, and `weatherbuyer_test.go` runs them again with `examples/weather/x402-gno`, which needs no npm. `goclient_test.go` drives upstream's Go client with `client/exact` registered through the scenarios in `testdata/goclient/`, which need no npm. `settle_test.go` settles one payment twice at once through two facilitators on one node, two on two nodes and one over two nodes, and replays a settled one. `authcapture_test.go` settles auth-capture authorizations it signs itself into `examples/escrow`, posted to the facilitator and paid to a `server/authcapture` seller that captures and voids its holds, through the scenarios in `testdata/authcapture/` |
+| `e2e/` | real payments through real nodes — its own Go module. `buyer.mjs` beside it is the buyer the contract scenarios drive; the happy path, the session payment, the pending settlement, the refused one, the duplicate one and the unfunded payer drive `examples/weather/buy.mjs`, and `weatherbuyer_test.go` runs them again with `examples/weather/x402-gno`, which needs no npm. `goclient_test.go` drives upstream's Go client with `client/exact` registered through the scenarios in `testdata/goclient/`, which need no npm. `settle_test.go` settles one payment twice at once through two facilitators on one node, two on two nodes and one over two nodes, and replays a settled one. `authcapture_test.go` settles auth-capture authorizations into `examples/escrow` through the scenarios in `testdata/authcapture/`: signed in Go and posted to the facilitator, and paid by `authcapture_buyer.mjs`, the TypeScript client on a stock x402 client, as an account and as a session, to a `server/authcapture` seller that captures and voids its holds |
 | `docs/releasing.md` | the three independent release lines: facilitator, client, weather image |
 | `docs/deploying.md` | running the facilitator image: flags, endpoints, limits, failure modes |
 
@@ -60,9 +60,10 @@ accident and needs no build tag to stay out of the way.
   whose purpose isn't obvious.
 - `gofmt` runs over `.`, not a named tree, so a new Go directory is covered without
   editing anything.
-- `e2e/buyer.mjs` imports the client as `@gnolang/x402/exact/client`, through the
-  manifest's `exports` map, so the payment test exercises the map. Keep that import; never
-  point it at a built path.
+- `e2e/buyer.mjs` imports the client as `@gnolang/x402/exact/client`, and
+  `e2e/authcapture_buyer.mjs` as `@gnolang/x402/auth-capture/client`, through the
+  manifest's `exports` map, so the payment tests exercise the map. Keep those imports;
+  never point them at a built path.
 
 ## Security invariants — never break
 

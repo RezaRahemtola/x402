@@ -177,8 +177,8 @@ make help                # Every target
 `make test-e2e` pays a priced endpoint through gno.land's txtar harness with the JS client and the
 Go client, and asserts the balances changed. It also settles one payment twice at once in three
 arrangements of facilitators and nodes, replays a settled payment to assert it is refused, and
-places `auth-capture` holds in the reference escrow realm through the facilitator, including for a
-seller that captures and voids them.
+places `auth-capture` holds in the reference escrow realm through the facilitator, including with
+the JS client, as an account and as a session key, for a seller that captures and voids them.
 
 Built against [`github.com/x402-foundation/x402/go/v2`](https://github.com/x402-foundation/x402) for
 the protocol and [`gnolang/gno`](https://github.com/gnolang/gno) for the chain.
