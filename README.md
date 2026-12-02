@@ -189,7 +189,8 @@ Implemented: the `exact` scheme, the `authorization` flow, v2 headers, `gno:<cha
 CAIP-2 network, and prices in native units. The facilitator also relays `auth-capture` in the
 `escrow` flow, as the EVM binding's `operatorType: "custom"`: the payer signs a call to an
 allowlisted escrow realm's `Authorize`, and capture, void and reclaim run in that realm. Its seller
-mechanism is `server/authcapture`; its client mechanism is not written yet.
+mechanism is `server/authcapture`, and its client mechanism `@gnolang/x402/auth-capture/client`,
+in TypeScript only.
 
 Not implemented: dollar-string pricing, gno in the middleware's browser paywall (the weather
 example serves its own page), payload `extensions`, and a CAIP-2 namespace registration. The

@@ -75,9 +75,9 @@ node_modules: package.json package-lock.json
 	touch $@
 
 # Both levels are listed because Make's $(wildcard) does not recurse, and the
-# sources sit one directory deep: client/src/exact/ mirrors the scheme/role subpath
-# the package publishes.
-TS_SOURCES := $(wildcard client/src/*.ts) $(wildcard client/src/exact/*.ts)
+# sources sit one directory deep: client/src/exact/ and client/src/authcapture/
+# mirror the scheme/role subpaths the package publishes.
+TS_SOURCES := $(wildcard client/src/*.ts) $(wildcard client/src/*/*.ts)
 
 # The emitted client, not the directory that holds it. A directory's mtime says
 # nothing about whether the build finished — and .DELETE_ON_ERROR: cannot rescue

@@ -198,10 +198,76 @@ session under the owner, and only a gno provider reads them.
   `gnokey maketx session revoke -pubkey <session public key> <owner key>` and the same fee, chain
   and remote flags. A revoked session's payments fail before they are signed.
 
+## Paying into an escrow: auth-capture
+
+`AuthCaptureGnoScheme` pays a seller that takes `auth-capture` (see
+[`server/authcapture`](../server/authcapture)): the price is held in an escrow realm, out of a
+budget the payer opened there, until the seller captures or voids it. The payer reclaims a hold the
+seller never settled once its capture deadline passes. It is TypeScript only.
+
+```js
+import { AuthCaptureGnoScheme } from "@gnolang/x402/auth-capture/client";
+
+const scheme = new AuthCaptureGnoScheme(wallet, {
+  grantId: "1",                               // the budget the realm holds from
+  escrowRealms: ["gno.land/r/x402/escrow"],   // the only realms it pays into
+  approverOrigin: "https://approve.example",  // optional; see below
+});
+client.register("gno:*", scheme);
+client.setSpendControls({
+  allowedAssets: [{ network: "gno:*", asset: "ugnot", maxAmountPerPayment: "1000000" }],
+});
+```
+
+The payload is one field, `transaction`: a signed, unbroadcast `std.Tx` carrying one `vm.MsgCall`
+to the offer's escrow realm, `Authorize(grantId, payTo, amount, extra.paymentId,
+extra.captureDeadline, extra.ref)`, with nothing sent and a `ugnot` `MaxDeposit`. The facilitator
+binds every argument to the offer.
+
+- **The amount is capped only by the spend controls and the realm.** Set `maxAmountPerPayment` as
+  above: the client signs whatever amount the offer names, and past that cap only the realm's own
+  budget or mandate limits it.
+- **The realm comes from the seller**, so the client signs only for one in `escrowRealms`. A call
+  into any other realm could do whatever the payer's key can.
+- **The deadline is bounded.** A capture deadline already passed, or more than `maxHoldSeconds`
+  (24 h by default) ahead, is refused: a hold stays locked until its deadline.
+- **Gas.** An Authorize reserves `gasWanted`, 5,000,000 by default, about 1.5 times the 3.4M the
+  reference escrow realm uses. Pass more for a heavier escrow realm: a payment out of gas aborts
+  after its fee is paid. The fee is twice the chain's price for it, 10000ugnot on onyx-1 by
+  default, and a fee above `maxFee` (1 GNOT by default) is refused before signing.
+- **Storage deposit.** `maxDeposit` caps the storage an Authorize may lock, 500000ugnot by default;
+  the facilitator refuses an empty one and, by default, one over 1000000ugnot. A hold locks about
+  122000ugnot in the reference realm; a realm storing more per hold locks more.
+- **As a session.** `master` works as for `exact`, with a secp256k1 session key. The session's
+  allow paths must include `vm/exec:<escrow realm>`; a session without it is refused before broadcast as
+  `invalid_auth_capture_gno_simulation_failed`, and nothing is broadcast. Its spend limit pays the
+  fee and the storage deposit actually locked, which is not given back when the realm frees it; the
+  held amount comes from the budget, not the spend limit.
+
+### Approval
+
+An escrow realm may hold an authorization for an approver instead of placing the hold. The paid
+request then answers 402, and its `PAYMENT-RESPONSE` refuses it as
+`invalid_auth_capture_gno_approval_required` with the approval task and link:
+
+```js
+const res = await paid(url);
+const approval = scheme.approvalRequired(res); // null unless an approval is waiting
+if (approval !== null) {
+  console.log(`approve ${approval.task} at ${approval.url}`);
+  // once approved, make the same request again: the seller offers the same terms
+}
+```
+
+The link comes from the seller, so it is passed on, normalized, only when it is at `approverOrigin`,
+an https origin (plain http only on a loopback host). A link anywhere else, or carrying userinfo,
+throws, and with no `approverOrigin` the link is withheld and only the task is given.
+`approvalRequired(response, approverOrigin)` is the same check as a function.
+
 ## What it refuses
 
-The requirements arrive from a seller over the network, so both mechanisms validate them rather
-than trust them: a malformed amount or a missing `payTo` would otherwise become a signed
+The requirements arrive from a seller over the network, so both `exact` mechanisms validate them
+rather than trust them: a malformed amount or a missing `payTo` would otherwise become a signed
 transaction that pays the wrong thing. Both refuse:
 
 - a network that is not `gno:<chain-id>`;
@@ -243,3 +309,7 @@ npm run build       # typecheck, then emit client/dist/
 JavaScript mechanism signed, committed under `client/exact/testdata`. `go generate ./client/exact`
 signs those again. It needs npm, and the only reasons to run it are a change to what either
 mechanism signs and a bump of `@gnolang/gno-js-client` or `@gnolang/tm2-js-client`.
+
+The auth-capture client is held the same way to the facilitator: `facilitator/authcapture` verifies
+authorizations it signed, committed under `facilitator/authcapture/testdata`, and its vitest signs
+them again and compares. `go generate ./facilitator/authcapture` regenerates them.

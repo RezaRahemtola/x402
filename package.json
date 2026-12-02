@@ -2,7 +2,7 @@
   "name": "@gnolang/x402",
   "version": "0.5.5",
   "type": "module",
-  "description": "The gno payment mechanism for the x402 'exact' scheme. Register it on a stock x402 client and it signs payments for the gno chain an offer names.",
+  "description": "The gno payment mechanisms for the x402 'exact' and 'auth-capture' schemes. Register them on a stock x402 client and they sign payments for the gno chain an offer names.",
   "license": "Apache-2.0",
   "homepage": "https://gno.land/",
   "//repository": "npm resolves the package page's relative links against this, and the published page is the repository root README rather than client/README.md.",
@@ -25,11 +25,15 @@
     "client/dist/",
     "examples/weather/buy.mjs"
   ],
-  "//exports": "The subpath is the ecosystem's own grid — @x402/evm publishes ./exact/client, ./exact/server and ./exact/facilitator, so a buyer that already imports one reaches for the same path here. gno's server half is Go, so ./exact/client is the only cell this package fills.",
+  "//exports": "The subpaths are the ecosystem's own grid — @x402/evm publishes ./exact/client, ./exact/server and ./exact/facilitator, so a buyer that already imports one reaches for the same path here. gno's server halves are Go, so the client cells, one per scheme, are the only ones this package fills.",
   "exports": {
     "./exact/client": {
       "types": "./client/dist/client.d.mts",
       "default": "./client/dist/client.mjs"
+    },
+    "./auth-capture/client": {
+      "types": "./client/dist/auth-capture/client.d.mts",
+      "default": "./client/dist/auth-capture/client.mjs"
     },
     "./package.json": "./package.json"
   },
